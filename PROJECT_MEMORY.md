@@ -9,7 +9,7 @@ Discussion notes, 17 December 2026. These are plans unless marked implemented.
 - Show a detection overview with category colors, visibility filters and an independent hover toggle enabled by default. Support selection in both directions between rows and drawing locations.
 - Use a single expandable table by type, instrument ID and location. Show occurrence counts and let users highlight all matches for an ID. Search instrument IDs only. Keep distinct tags, drawing occurrences and physical quantities separate.
 - Switch coloring between instrument type and review status. Save the local tag-prefix dictionary for after initial trials. Respect project-specific legends and flag unknown types.
-- Process one document at a time. Use SQLite for local history and show recent drawings. Detect identical uploads by content hash. Offer to reopen existing results, cancel, or analyze anyway. Preserve earlier work.
+- Process one document at a time. Use SQLite for local history and show recent drawings. Detect identical uploads by content hash. Offer to reopen existing results, cancel, or analyze anyway. Preserve earlier work. **Implemented in Phase 2** (`backend/app/store.py`; review autosaves, the open drawing is in the URL hash; legacy upload folders join history when reopened; mocked UI test runs use a temporary `CORTEKZ_DATA`).
 - After bounded retries, mark failed areas on the sheet, show partial coverage and offer retry failed areas or rerun all.
 - Support individual undo via button and keyboard. Undo all requires an explicit button and warning confirmation.
 - Allow manual entries without coordinates and flag them as unlocated in the UI and workbook.

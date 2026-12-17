@@ -17,8 +17,10 @@ from .extraction import GatewayError, NoRedirect, extract_instruments, gateway_s
 
 log = logging.getLogger(__name__)
 lock = Lock()
+save_lock = Lock()
 runs: dict = {}
 active: dict = {}
+store = None  # app.store.Store, set by the app; runs then survive a refresh or restart
 white_pixels = bytes([255]) * 256
 ATTEMPTS = 3
 RETRY_DELAY = 1.0
@@ -50,6 +52,31 @@ class Control:
                 return
 
 
+def save(state):
+    """Write the run to local history. Copy under the lock, write outside it."""
+    if store is None:
+        return
+    # One save at a time, so an older snapshot never lands after a newer one.
+    with save_lock:
+        with lock:
+            copy = deepcopy(state)
+        try:
+            store.save_run(copy)
+        except Exception:
+            log.exception("Could not save analysis run")
+
+
+def latest(drawing_id):
+    """The newest run for a drawing: the live one if it is in memory, else from history."""
+    with lock:
+        candidates = [state for state in runs.values() if state["drawing_id"] == str(drawing_id)]
+        live = next((deepcopy(runs[run_id]) for run_id in active if runs[run_id]["drawing_id"] == str(drawing_id)), None)
+    if live:
+        return live
+    stored = store.latest_run(str(drawing_id)) if store else None
+    return stored or (deepcopy(candidates[-1]) if candidates else None)
+
+
 def start(drawing_id, folder: Path, pages: list, retry_id=None):
     try:
         settings = gateway_settings()
@@ -79,11 +106,17 @@ def start(drawing_id, folder: Path, pages: list, retry_id=None):
         runs[run_id] = state
         active[run_id] = control
         Thread(target=process, args=(run_id, folder, settings, control), daemon=True).start()
-        return deepcopy(state)
+        result = deepcopy(state)
+    save(state)
+    return result
 
 
 def get_run(drawing_id, run_id):
     state = runs.get(run_id)
+    if state is None and store is not None:
+        state = store.load_run(str(run_id))
+        if state is not None:
+            runs[run_id] = state
     if state is None or state["drawing_id"] != str(drawing_id):
         raise HTTPException(404, "Analysis not found.")
     return state
@@ -104,7 +137,9 @@ def cancel(drawing_id, run_id):
             control.stop.set()
             control.resume.set()
             state["status"] = "cancelled"
-        return deepcopy(state)
+        result = deepcopy(state)
+    save(state)
+    return result
 
 
 def pause(drawing_id, run_id):
@@ -115,7 +150,9 @@ def pause(drawing_id, run_id):
         if control and state["status"] == "running":
             control.resume.clear()
             state["status"] = "paused"
-        return deepcopy(state)
+        result = deepcopy(state)
+    save(state)
+    return result
 
 
 def resume(drawing_id, run_id):
@@ -125,7 +162,9 @@ def resume(drawing_id, run_id):
         if control and state["status"] == "paused":
             control.resume.set()
             state["status"] = "running"
-        return deepcopy(state)
+        result = deepcopy(state)
+    save(state)
+    return result
 
 
 def process(run_id, folder, settings, control):
@@ -202,6 +241,8 @@ def process(run_id, folder, settings, control):
                                 state["error"] = str(exc)
                                 stop.set()
                         state["elapsed_seconds"] = round(monotonic() - started)
+                if finished and not control.cancelled:
+                    save(state)
         if not control.cancelled:
             after = gateway_budget(settings)
             with lock:
@@ -224,3 +265,4 @@ def process(run_id, folder, settings, control):
                 state["status"] = "completed" if complete else "partial"
             state["elapsed_seconds"] = round(monotonic() - started)
             active.pop(run_id, None)
+        save(state)

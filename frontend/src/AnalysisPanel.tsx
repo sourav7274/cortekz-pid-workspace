@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Box, Detection } from "./review";
 
 export type AnalysisTile = {
@@ -35,6 +35,30 @@ export function failedTiles(run?: Analysis) {
   return run?.tiles.filter((tile) => tile.status === "failed") ?? [];
 }
 
+/** A modal dialog. Escape and a click on the backdrop call onClose. */
+export function Modal({ open, labelledBy, onClose, children, width = 420 }: {
+  open: boolean;
+  labelledBy: string;
+  onClose: () => void;
+  children: ReactNode;
+  width?: number;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    if (open && !element.open) element.showModal();
+    if (!open && element.open) element.close();
+  }, [open]);
+  return (
+    <dialog ref={dialog} className="dialog" aria-labelledby={labelledBy}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="p-5" style={{ width: `min(92vw, ${width}px)` }}>{children}</div>
+    </dialog>
+  );
+}
+
 export function ConfirmDialog({ open, title, children, confirm, cancel, danger, onConfirm, onCancel }: {
   open: boolean;
   title: string;
@@ -45,26 +69,16 @@ export function ConfirmDialog({ open, title, children, confirm, cancel, danger, 
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (open && !element.open) element.showModal();
-    if (!open && element.open) element.close();
-  }, [open]);
+  const id = useId();
   return (
-    <dialog ref={dialog} className="dialog" aria-labelledby="confirm-title"
-      onCancel={(event) => { event.preventDefault(); onCancel(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-      <div className="w-[min(92vw,420px)] p-5">
-        <h2 id="confirm-title" className="text-base font-semibold">{title}</h2>
-        <div className="mt-2 space-y-2 text-sm text-body">{children}</div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button autoFocus className="control" onClick={onCancel}>{cancel}</button>
-          <button className={danger ? "danger-button" : "primary"} onClick={onConfirm}>{confirm}</button>
-        </div>
+    <Modal open={open} labelledBy={id} onClose={onCancel}>
+      <h2 id={id} className="text-base font-semibold">{title}</h2>
+      <div className="mt-2 space-y-2 text-sm text-body">{children}</div>
+      <div className="mt-5 flex justify-end gap-2">
+        <button autoFocus className="control" onClick={onCancel}>{cancel}</button>
+        <button className={danger ? "danger-button" : "primary"} onClick={onConfirm}>{confirm}</button>
       </div>
-    </dialog>
+    </Modal>
   );
 }
 

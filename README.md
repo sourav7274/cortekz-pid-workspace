@@ -34,7 +34,7 @@ For frontend development, run `npm.cmd --prefix frontend run dev` in a second te
 
 - `frontend/` contains React, TypeScript, Vite and Tailwind CSS.
 - `backend/app/` contains the FastAPI routes and PyMuPDF processing.
-- `backend/data/` stores uploaded files and previews during local runs. It is Git-ignored.
+- `backend/data/` stores uploaded files, previews and `cortekz.db`, the SQLite history of drawings, reviews and analysis runs. It is Git-ignored. Set `CORTEKZ_DATA` to use another folder.
 - `stress-tests/` is the optional local PID2Graph sample folder. It is Git-ignored. See [PID2Graph](https://zenodo.org/records/14803338) for the source dataset.
 
 ## Try a drawing
@@ -45,18 +45,22 @@ Upload the assessment PDF or a PDF, PNG or JPEG of up to 20 MB. PDF uploads supp
 
 Copy `backend/.env.example` to `backend/.env` and enter the gateway base URL and key from the assessment email. Leave off `/v1/messages` from the URL. Use the model ID from the email if it differs from the example. Restart FastAPI or recreate the Compose service after changing the file. The key is loaded on the server and `backend/.env` is Git-ignored.
 
-Click **Analyze drawing** after uploading. The app checks all sheets, skips completely white areas, and adds detections to the review list as requests finish. Select a tag to verify its source. Partial runs preserve usable results and offer a retry for failed and unprocessed areas. Cancel stops new requests and lets requests already sent finish.
+Click **Analyze drawing** after uploading. The app checks all sheets, skips completely white areas, and adds detections to the review list as requests finish. Select a tag to verify its source. Partial runs preserve usable results and offer a retry for failed and unprocessed areas. Stop pauses the run while you confirm; confirming ends it at once and ignores requests already sent.
 
-Analysis diagnostics show completed request token usage and gateway spending when available. Set `CORTEKZ_ANALYSIS_WORKERS` and `CORTEKZ_ANALYSIS_MAX_REQUESTS` to adjust concurrency and the per-run request cap. The gateway enforces the actual monetary budget. Run the backend with one server worker. Analysis state is currently in memory and review state lives in the browser session.
+Analysis diagnostics show completed request token usage and gateway spending when available. Set `CORTEKZ_ANALYSIS_WORKERS` and `CORTEKZ_ANALYSIS_MAX_REQUESTS` to adjust concurrency and the per-run request cap. The gateway enforces the actual monetary budget. Run the backend with one server worker. Runs are saved to the local history as areas finish. A run that was active when the server stopped is marked partial, and its unfinished areas can be retried.
+
+## History
+
+The start screen and the **Recent** menu list earlier drawings with their review progress and analysis status. Uploading a file with the same contents as an earlier upload, detected by SHA-256, offers to open the earlier results or upload it again as a separate copy. Removing a drawing from history deletes its files, review and runs from this computer.
 
 ## Run tests
 
-Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t backend` from the repository root. The tests fake the gateway and use no API credits. They cover reply parsing, skipped blank areas, retries, failed-area reruns, cancellation, request caps and budget checks.
+Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t backend` from the repository root. The tests fake the gateway and use no API credits. They cover reply parsing, skipped blank areas, retries, failed-area reruns, pause and cancellation, request caps, budget checks, sharp view rendering, local history, duplicate uploads and saved reviews.
 
 ## Review and export offline
 
 Upload the original assessment `P&ID.pdf` and click **Load offline example**. The example uses manually entered tags and boxes from Regions 12 and 13. Eight detections merge into five review rows. These rows are labeled **Offline example** in the workspace and **Manual demo fixture** in Excel.
 
-Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to exclude it from the export. The workbook includes pending and approved rows with their status, original tag, source, and normalized sheet coordinates. Review edits remain in the current browser session, so export before refreshing.
+Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to exclude it from the export. The workbook includes pending and approved rows with their status, original tag, source, and normalized sheet coordinates. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
 
-The app merges detections when the normalized tag, sheet, and source match and the source boxes overlap sufficiently. It keeps separate rows for the same tag at different locations.
+The app merges detections when the normalized tag and sheet match and the boxes overlap sufficiently, whichever source found them. It keeps separate rows for the same tag at different locations.

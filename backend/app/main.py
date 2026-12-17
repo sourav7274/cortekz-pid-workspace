@@ -1,12 +1,14 @@
 import json
 import os
+import shutil
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .drawings import (
@@ -15,12 +17,16 @@ from .drawings import (
 )
 from . import analysis
 from .extraction import GatewayError, extract_instruments, gateway_settings
-from .review import ASSESSMENT_SHA256, ExportRequest, demo_detections, make_workbook
+from .review import ASSESSMENT_SHA256, ExportRequest, ReviewState, demo_detections, make_workbook
+from .store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / "backend" / ".env")
 DATA = Path(os.environ.get("CORTEKZ_DATA", ROOT / "backend" / "data"))
 MAX_BYTES = 20 * 1024 * 1024
+
+history = Store(DATA / "cortekz.db")
+analysis.store = history
 
 app = FastAPI(title="Cortekz Drawing Workspace")
 
@@ -30,11 +36,23 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/api/drawings")
+def recent_drawings():
+    return history.recent()
+
+
 @app.post("/api/drawings", status_code=201)
-def upload(file: UploadFile):
+def upload(file: UploadFile, duplicate: Literal["check", "allow"] = "check"):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Choose a drawing of 20 MB or less.")
+    digest = sha256(data).hexdigest()
+    if duplicate == "check":
+        matches = history.duplicates(digest)
+        if matches:
+            return JSONResponse(status_code=409, content={
+                "detail": "This drawing was uploaded before.", "duplicates": matches,
+            })
 
     kind = next((kind for signature, kind in (
         (b"%PDF-", "pdf"), (b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"),
@@ -59,6 +77,7 @@ def upload(file: UploadFile):
             "demo_available": sha256(pdf).hexdigest() == ASSESSMENT_SHA256,
         }
         (folder / "metadata.json").write_text(json.dumps(result), encoding="utf-8")
+        history.add_drawing(str(drawing_id), file.filename or "drawing", digest, len(pages))
         return result
     except InvalidDrawing as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -67,6 +86,45 @@ def upload(file: UploadFile):
             for path in folder.iterdir():
                 path.unlink()
             folder.rmdir()
+
+
+@app.get("/api/drawings/{drawing_id}/session")
+def session(drawing_id: UUID):
+    """Everything needed to reopen a drawing: sheets, saved review and latest analysis."""
+    folder, metadata = drawing_metadata(drawing_id)
+    remember(drawing_id, folder, metadata)
+    history.touch(str(drawing_id))
+    return {
+        "drawing": metadata,
+        "review": history.load_review(str(drawing_id)),
+        "analysis": analysis.latest(drawing_id),
+    }
+
+
+@app.put("/api/drawings/{drawing_id}/review")
+def save_review(drawing_id: UUID, state: ReviewState):
+    folder, metadata = drawing_metadata(drawing_id)
+    remember(drawing_id, folder, metadata)
+    return {"saved_at": history.save_review(str(drawing_id), state.model_dump())}
+
+
+@app.delete("/api/drawings/{drawing_id}", status_code=204)
+def delete_drawing(drawing_id: UUID):
+    latest = analysis.latest(drawing_id)
+    if latest and latest["status"] in {"running", "paused"}:
+        raise HTTPException(409, "Stop the analysis before removing this drawing.")
+    history.delete_drawing(str(drawing_id))
+    folder = DATA / str(drawing_id)
+    if (folder / "metadata.json").is_file():
+        shutil.rmtree(folder)
+    return Response(status_code=204)
+
+
+def remember(drawing_id: UUID, folder: Path, metadata: dict):
+    """Drawings uploaded before history existed join it when they are next opened."""
+    if not history.has_drawing(str(drawing_id)):
+        digest = sha256((folder / "drawing.pdf").read_bytes()).hexdigest()
+        history.add_drawing(str(drawing_id), metadata.get("name") or "drawing", digest, len(metadata["pages"]))
 
 
 @app.get("/api/drawings/{drawing_id}/pages/{number}/preview")

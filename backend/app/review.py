@@ -50,6 +50,18 @@ class ReviewRow(Instrument):
     source: Literal["demo", "live"]
 
 
+class SavedRow(ReviewRow):
+    id: str = Field(min_length=1, max_length=120)
+
+
+class ReviewState(BaseModel):
+    """What the workspace saves as the engineer works: rows, and which analysis
+    areas have already been merged into them."""
+    rows: list[SavedRow] = Field(max_length=5000)
+    ingested: list[str] = Field(default_factory=list, max_length=5000)
+    run_id: str | None = Field(default=None, max_length=64)
+
+
 class ExportRequest(BaseModel):
     rows: list[ReviewRow] = Field(max_length=5000)
 

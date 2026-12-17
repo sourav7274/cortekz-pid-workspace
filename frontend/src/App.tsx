@@ -5,10 +5,15 @@ import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
 import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection } from "./ResultsDrawer";
 import { mergeDetections, type Box, type Detection, type ReviewRow } from "./review";
-import { uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
+import { DuplicateUpload, uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
+import {
+  DuplicateDialog, RecentMenu, StartScreen, drawingFromUrl, fetchRecent, fetchSession, removeDrawing, saveReview, setDrawingUrl,
+  type DrawingSummary, type Session,
+} from "./history";
 
 type Theme = "light" | "dark";
-type Confirm = { kind: "stop" } | { kind: "reanalyze" } | { kind: "replace"; file: File };
+type Confirm = { kind: "stop" } | { kind: "reanalyze" } | { kind: "remove"; item: DrawingSummary };
+type SaveState = "idle" | "saving" | "saved" | "error";
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
@@ -94,6 +99,15 @@ export function App() {
   const [drawerWidth, setDrawerWidth] = useState<number>();
   const [layout, setLayout] = useState<Layout>(() => stored("cortekz-layout", ["bottom", "side"] as const, "bottom"));
   const [confirm, setConfirm] = useState<Confirm>();
+  const [duplicate, setDuplicate] = useState<{ file: File; matches: DrawingSummary[] }>();
+  const [recent, setRecent] = useState<DrawingSummary[]>();
+  const [recentVersion, setRecentVersion] = useState(0);
+  const [opening, setOpening] = useState(() => drawingFromUrl() ?? "");
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const pendingSave = useRef<{ id: string; body: string }>(undefined);
+  const saveTimer = useRef<number>(undefined);
+  const skipSave = useRef(false);
+  const inFlight = useRef<string>(undefined); // drawing being opened
 
   const uploading = Boolean(uploadProgress);
   const runActive = analysisActive(run);
@@ -122,6 +136,143 @@ export function App() {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+
+  // History ------------------------------------------------------------------
+
+  // Write the latest review now. Called on a timer, before switching drawings and on page hide.
+  const flushSave = useCallback(async (keepalive = false) => {
+    window.clearTimeout(saveTimer.current);
+    const pending = pendingSave.current;
+    if (!pending) return;
+    pendingSave.current = undefined;
+    try {
+      await saveReview(pending.id, pending.body, keepalive && pending.body.length < 60_000);
+      if (!pendingSave.current) setSaveState("saved");
+    } catch {
+      // Keep the newest unsaved state and try again shortly.
+      pendingSave.current ??= pending;
+      setSaveState("error");
+      saveTimer.current = window.setTimeout(() => void flushSave(), 4000);
+    }
+  }, []);
+
+  // Save the review shortly after every change, so nothing is lost on refresh.
+  useEffect(() => {
+    if (!drawing) return;
+    if (skipSave.current) { skipSave.current = false; return; }
+    pendingSave.current = {
+      id: drawing.id,
+      body: JSON.stringify({ rows, ingested: [...ingested.current], run_id: run?.id ?? null }),
+    };
+    setSaveState("saving");
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => void flushSave(), 600);
+    // Saved on row changes only; the run id rides along.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, drawing, flushSave]);
+
+  useEffect(() => {
+    const onHide = () => { void flushSave(true); };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, [flushSave]);
+
+  // The start screen lists recent drawings.
+  useEffect(() => {
+    if (drawing || opening) return;
+    let live = true;
+    fetchRecent().then((list) => { if (live) setRecent(list); }).catch(() => { if (live) setRecent([]); });
+    return () => { live = false; };
+  }, [drawing, opening, recentVersion]);
+
+  function adoptSession(session: Session) {
+    skipSave.current = true;
+    setDrawing(session.drawing);
+    setPageIndex(0);
+    setImageFailed(false);
+    setRows(session.review?.rows ?? []);
+    ingested.current = new Set(session.review?.ingested ?? []);
+    cancelledRun.current = undefined;
+    setRun(session.analysis ?? undefined);
+    setCardHidden(false);
+    setSelection(undefined);
+    setFocusedId(undefined);
+    setExpanded(new Set());
+    setHidden(new Set());
+    setSaveState(session.review ? "saved" : "idle");
+    setDrawingUrl(session.drawing.id);
+  }
+
+  async function openDrawing(id: string, quiet = false) {
+    inFlight.current = id;
+    setOpening(id);
+    await flushSave();
+    try {
+      const session = await fetchSession(id);
+      adoptSession(session);
+      if (!quiet) {
+        const count = session.review?.rows.length ?? 0;
+        setNotice({ kind: "success", title: `Opened ${session.drawing.name}`, detail: count ? `${count} saved ${count === 1 ? "occurrence" : "occurrences"} restored.` : "No review saved yet." });
+      }
+    } catch (reason) {
+      setDrawingUrl(drawing?.id);
+      showError("Drawing could not be opened", reason, "It may have been removed. Choose another drawing.");
+      setRecentVersion((value) => value + 1);
+    } finally {
+      inFlight.current = undefined;
+      setOpening("");
+    }
+  }
+
+  // Reopen the drawing in the URL after a refresh, and follow links pasted into this tab.
+  const openFromUrl = useRef<(quiet: boolean) => void>(undefined);
+  openFromUrl.current = (quiet) => {
+    const id = drawingFromUrl();
+    if (id && id !== drawing?.id && id !== inFlight.current) void openDrawing(id, quiet);
+  };
+  useEffect(() => {
+    openFromUrl.current?.(true);
+    const onHash = () => openFromUrl.current?.(false);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Back to the start screen. The review is saved first; a running analysis keeps going
+  // on the server and is picked up again when the drawing is reopened.
+  async function goHome() {
+    if (!drawing) return;
+    await flushSave();
+    setDrawing(undefined);
+    setRows([]);
+    setRun(undefined);
+    ingested.current = new Set();
+    setSelection(undefined);
+    setFocusedId(undefined);
+    setTool("pan");
+    setSaveState("idle");
+    setNotice(undefined);
+    setDrawingUrl();
+    setRecentVersion((value) => value + 1);
+  }
+
+  async function confirmRemove(item: DrawingSummary) {
+    setConfirm(undefined);
+    try {
+      await removeDrawing(item.id);
+      if (drawing?.id === item.id) {
+        pendingSave.current = undefined;
+        window.clearTimeout(saveTimer.current);
+        setDrawing(undefined);
+        setRows([]);
+        setRun(undefined);
+        setDrawingUrl();
+      }
+      setRecentVersion((value) => value + 1);
+      setNotice({ kind: "success", title: "Removed from history", detail: item.name });
+    } catch (reason) {
+      showError("Could not remove the drawing", reason, "Try again.");
+    }
+  }
 
   // Show analysis progress in the browser tab so it can be followed from another tab.
   useEffect(() => {
@@ -301,11 +452,11 @@ export function App() {
   function chooseFile(file: File) {
     if (input.current) input.current.value = "";
     if (!canUpload) return;
-    if (rows.length) setConfirm({ kind: "replace", file });
-    else void upload(file);
+    // The current review is saved as it changes, so opening another file loses nothing.
+    void upload(file);
   }
 
-  async function upload(file: File) {
+  async function upload(file: File, mode: "check" | "allow" = "check") {
     const invalid = validateDrawing(file);
     if (invalid) {
       showError("File could not be uploaded", new Error(invalid), invalid);
@@ -313,19 +464,13 @@ export function App() {
     }
     setUploadProgress({ name: file.name, percent: null, preparing: false });
     try {
-      const uploaded = await uploadDrawing(file, setUploadProgress);
-      setDrawing(uploaded);
-      setPageIndex(0);
-      setImageFailed(false);
-      setRows([]);
-      setRun(undefined);
-      ingested.current.clear();
-      clearSelection();
-      setExpanded(new Set());
-      setHidden(new Set());
+      const uploaded = await uploadDrawing(file, setUploadProgress, mode);
+      await flushSave();
+      adoptSession({ drawing: uploaded, review: null, analysis: null });
       setNotice({ kind: "success", title: "Drawing ready", detail: `${uploaded.name} · ${uploaded.pages.length} ${uploaded.pages.length === 1 ? "sheet" : "sheets"}` });
     } catch (reason) {
-      showError("Upload failed", reason, "Choose a drawing and try again.");
+      if (reason instanceof DuplicateUpload) setDuplicate({ file, matches: reason.duplicates });
+      else showError("Upload failed", reason, "Choose a drawing and try again.");
     } finally {
       setUploadProgress(undefined);
     }
@@ -465,11 +610,20 @@ export function App() {
       }} />
 
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
-        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-action text-xs font-semibold text-action-text" aria-hidden="true">C</span>
-        <span className="hidden font-semibold tracking-tight sm:inline">Cortekz</span>
+        <button className="-ml-1 flex shrink-0 items-center gap-2 rounded-md px-1 py-0.5 hover:bg-canvas disabled:hover:bg-transparent"
+          aria-label="Home: recent drawings" title="Home" disabled={uploading || (!drawing && !opening)} onClick={() => void goHome()}>
+          <span className="grid size-7 place-items-center rounded-md bg-action text-xs font-semibold text-action-text" aria-hidden="true">C</span>
+          <span className="hidden font-semibold tracking-tight sm:inline">Cortekz</span>
+        </button>
         {drawing && <>
           <span className="text-body" aria-hidden="true">/</span>
           <span className="min-w-0 truncate text-sm font-medium" title={drawing.name}>{drawing.name}</span>
+          {saveState !== "idle" && (
+            <span className={`shrink-0 text-xs ${saveState === "error" ? "text-danger" : "text-body"}`} role="status"
+              title={saveState === "error" ? "The review could not be saved. Retrying." : "Your review is saved on this computer as you work."}>
+              {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Not saved · retrying"}
+            </span>
+          )}
           {drawing.pages.length > 1 && (
             <select className="control h-8 py-0 text-xs" aria-label="Sheet" value={pageIndex} onChange={(event) => {
               setPageIndex(Number(event.target.value));
@@ -485,6 +639,8 @@ export function App() {
           )}
         </>}
         <div className="ml-auto flex items-center gap-1.5">
+          {drawing && <RecentMenu currentId={drawing.id} disabled={Boolean(opening) || uploading} refresh={recentVersion}
+            onOpen={(item) => void openDrawing(item.id)} onRemove={(item) => setConfirm({ kind: "remove", item })} />}
           {drawing && <>
             <button className="control inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={!canUpload} onClick={() => input.current?.click()}>
               <Icon path={icons.upload} className="size-3.5" />{uploading ? "Preparing…" : "Upload"}
@@ -650,14 +806,13 @@ export function App() {
               </div>
             } />
         </> : (
-          <div className="grid flex-1 place-items-center p-6">
-            <div className={`drop-area grid w-full max-w-xl place-items-center rounded-2xl border border-dashed px-6 py-14 text-center ${dragging ? "border-accent bg-accent/8" : "border-line bg-surface"}`}>
-              <span className="mb-4 grid size-12 place-items-center rounded-xl border border-line bg-canvas text-body" aria-hidden="true"><Icon path={icons.upload} className="size-5" /></span>
-              <h1 className="text-xl font-semibold tracking-tight">{uploading ? "Getting your drawing ready" : dragging ? "Drop to upload" : "Open a P&ID drawing"}</h1>
-              <p className="mt-1 text-sm text-body">Drop a PDF, PNG or JPEG up to 20 MB anywhere on this page.</p>
-              <button className="primary mt-5" disabled={!canUpload} onClick={() => input.current?.click()}>Choose file</button>
-            </div>
-          </div>
+          opening ? (
+            <p className="m-auto flex items-center gap-2 text-sm text-body" role="status"><Spinner /> Opening drawing…</p>
+          ) : (
+            <StartScreen recent={recent} uploading={uploading} dragging={dragging} canUpload={canUpload}
+              onChoose={() => input.current?.click()} onOpen={(item) => void openDrawing(item.id)}
+              onRemove={(item) => setConfirm({ kind: "remove", item })} />
+          )
         )}
       </main>
 
@@ -688,11 +843,15 @@ export function App() {
         <p>Every area is sent to Claude again, which uses API credits.</p>
         <p>Unreviewed AI detections are replaced. Rows you approved, corrected or rejected are kept.</p>
       </ConfirmDialog>
-      <ConfirmDialog open={confirm?.kind === "replace"} title="Open a different drawing?" confirm="Open drawing" cancel="Cancel" danger
-        onConfirm={() => { const file = confirm?.kind === "replace" ? confirm.file : undefined; setConfirm(undefined); if (file) void upload(file); }}
-        onCancel={() => setConfirm(undefined)}>
-        <p>The current review is not saved yet. Export it to Excel first if you need it.</p>
+      <ConfirmDialog open={confirm?.kind === "remove"} title="Remove this drawing from history?" confirm="Remove" cancel="Cancel" danger
+        onConfirm={() => { if (confirm?.kind === "remove") void confirmRemove(confirm.item); }} onCancel={() => setConfirm(undefined)}>
+        <p><span className="font-medium text-ink">{confirm?.kind === "remove" ? confirm.item.name : ""}</span> and its review and analysis results are deleted from this computer.</p>
+        <p>This can't be undone. Export to Excel first if you need the results.</p>
       </ConfirmDialog>
+      <DuplicateDialog file={duplicate?.file} matches={duplicate?.matches ?? []}
+        onOpen={(item) => { setDuplicate(undefined); void openDrawing(item.id); }}
+        onUploadAnyway={() => { const file = duplicate?.file; setDuplicate(undefined); if (file) void upload(file, "allow"); }}
+        onCancel={() => setDuplicate(undefined)} />
 
       <Toast notice={notice} onDismiss={dismissNotice} bottom={drawing && !side ? drawer + 16 : undefined} right={drawing && side ? drawer + 16 : undefined} />
     </div>
