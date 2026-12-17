@@ -3,7 +3,7 @@ from typing import Literal
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .extraction import Instrument
 
@@ -42,12 +42,23 @@ def demo_detections(regions: list[list[float]]) -> dict:
     return detections
 
 
+SOURCES = {"live": "Claude", "demo": "Manual demo fixture", "manual": "Engineer"}
+
+
 class ReviewRow(Instrument):
+    # Engineers may add an instrument they can't point to yet; it stays unlocated.
+    bbox: tuple[float, float, float, float] | None = None
     original_tag: str = Field(min_length=1, max_length=80)
     page: int = Field(ge=1, le=10)
-    regions: list[int] = Field(min_length=1, max_length=100)
+    regions: list[int] = Field(default_factory=list, max_length=100)
     status: Literal["pending", "approved", "rejected"]
-    source: Literal["demo", "live"]
+    source: Literal["demo", "live", "manual"]
+
+    @model_validator(mode="after")
+    def check_origin(self):
+        if self.source != "manual" and (self.bbox is None or not self.regions):
+            raise ValueError("Detected rows need a location and the areas they came from.")
+        return self
 
 
 class SavedRow(ReviewRow):
@@ -60,6 +71,9 @@ class ReviewState(BaseModel):
     rows: list[SavedRow] = Field(max_length=5000)
     ingested: list[str] = Field(default_factory=list, max_length=5000)
     run_id: str | None = Field(default=None, max_length=64)
+    # Undo and redo stacks of row changes, kept with the review so they survive a refresh.
+    undo: list[dict] = Field(default_factory=list, max_length=200)
+    redo: list[dict] = Field(default_factory=list, max_length=200)
 
 
 class ExportRequest(BaseModel):
@@ -70,14 +84,15 @@ def make_workbook(rows: list[ReviewRow]) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Instruments"
-    sheet.append(["Tag", "Original tag", "Sheet", "Regions", "Review status", "Source",
+    sheet.append(["Tag", "Original tag", "Sheet", "Location", "Regions", "Review status", "Source",
                   "Left", "Top", "Right", "Bottom"])
     for item in rows:
         if item.status == "rejected":
             continue
         sheet.append([item.tag, item.original_tag, item.page,
+                      "Marked" if item.bbox else "Unlocated",
                       ", ".join(map(str, item.regions)), item.status,
-                      "Manual demo fixture" if item.source == "demo" else "Claude", *item.bbox])
+                      SOURCES[item.source], *(item.bbox or (None,) * 4)])
         for column in (1, 2):
             sheet.cell(sheet.max_row, column).data_type = "s"
     sheet.freeze_panes = "B2"

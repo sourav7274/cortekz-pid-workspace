@@ -6,6 +6,15 @@ export type Selection = { kind: "group"; key: string } | { kind: "tag"; key: str
 type Update = Partial<Pick<ReviewRow, "tag" | "status">>;
 
 export const DRAWER_HEADER = 52;
+
+export type UndoControls = {
+  undo?: string; // label of the change undo would revert
+  redo?: string;
+  count: number;
+  onUndo: () => void;
+  onRedo: () => void;
+  onUndoAll: () => void;
+};
 /** Width of the side panel when it is minimized to a strip. */
 export const SIDE_STRIP = 44;
 export type Layout = "bottom" | "side";
@@ -32,7 +41,7 @@ function Chevron({ open, label, onClick }: { open: boolean; label: string; onCli
 
 export function ResultsDrawer({
   rows, selection, focusedId, expanded, onToggle, onExpandAll, size, onResize, maxSize, layout, searchRef,
-  onSelectGroup, onSelectTag, onSelectOccurrence, onUpdate, empty,
+  onSelectGroup, onSelectTag, onSelectOccurrence, onUpdate, onDelete, onAddLocation, onPlace, onAddUnlocated, history, empty,
 }: {
   rows: ReviewRow[];
   selection?: Selection;
@@ -50,6 +59,12 @@ export function ResultsDrawer({
   onSelectTag: (tag: TagGroup) => void;
   onSelectOccurrence: (tag: TagGroup, row: ReviewRow) => void;
   onUpdate: (ids: string[], update: Update) => void;
+  /** Remove rows the engineer added. Detections are rejected instead. */
+  onDelete: (ids: string[]) => void;
+  onAddLocation: (tag: TagGroup) => void;
+  onPlace: (row: ReviewRow) => void;
+  onAddUnlocated: () => void;
+  history: UndoControls;
   empty: ReactNode;
 }) {
   const [query, setQuery] = useState("");
@@ -95,11 +110,12 @@ export function ResultsDrawer({
     );
   }
 
-  function actions(key: string, label: string, items: ReviewRow[]) {
+  function actions(key: string, label: string, items: ReviewRow[], tag?: TagGroup) {
     const live = items.filter((row) => row.status !== "rejected");
     const pending = items.filter((row) => row.status === "pending");
     if (edit?.key === key) return editor(key, live.map((row) => row.id));
     const all = items.length > 1 ? " all" : "";
+    const single = !tag && items.length === 1 ? items[0] : undefined;
     // The side panel is narrow, so actions become icon buttons there.
     const button = (text: string, icon: string, onClick: () => void, extra = "", disabled = false) => (
       <button className={`mini-button ${side ? "w-7 px-0" : ""} ${extra}`} disabled={disabled} onClick={onClick}
@@ -113,9 +129,13 @@ export function ResultsDrawer({
           button("Restore", "↺", () => onUpdate(items.map((row) => row.id), { status: "pending" }))
         ) : (
           <>
+            {tag && button("Add location", "+", () => onAddLocation(tag))}
+            {single?.bbox === null && button("Mark on drawing", "⌖", () => onPlace(single), "text-accent")}
             {pending.length > 0 && button(`Approve${all}`, "✓", () => onUpdate(pending.map((row) => row.id), { status: "approved" }), "text-success")}
             {button("Edit", "✎", () => setEdit({ key, ids: live.map((row) => row.id), value: label }), "", Boolean(edit))}
-            {button(`Reject${live.length > 1 ? " all" : ""}`, "✕", () => onUpdate(live.map((row) => row.id), { status: "rejected" }), "text-danger")}
+            {single?.source === "manual"
+              ? button("Delete", "⌫", () => onDelete([single.id]), "text-danger")
+              : button(`Reject${live.length > 1 ? " all" : ""}`, "✕", () => onUpdate(live.map((row) => row.id), { status: "rejected" }), "text-danger")}
           </>
         )}
       </span>
@@ -188,6 +208,16 @@ export function ResultsDrawer({
           <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-line px-1 font-mono text-[10px] text-body">Ctrl K</kbd>
         </label>
         <div className={`flex items-center gap-0.5 ${side ? "ml-auto" : ""}`}>
+          <button className="mini-button" title="Undo (Ctrl+Z)" aria-label={history.undo ? `Undo: ${history.undo}` : "Undo"} disabled={!history.undo} onClick={history.onUndo}>
+            <span aria-hidden="true">↶</span>{side ? "" : " Undo"}
+          </button>
+          <button className="mini-button" title="Redo (Ctrl+Shift+Z)" aria-label={history.redo ? `Redo: ${history.redo}` : "Redo"} disabled={!history.redo} onClick={history.onRedo}>
+            <span aria-hidden="true">↷</span>{side ? "" : " Redo"}
+          </button>
+          <button className="mini-button text-danger" disabled={history.count < 2} title="Undo every change in this review" onClick={history.onUndoAll}>Undo all</button>
+          <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
+          <button className="mini-button" title="Add an instrument without marking it" onClick={onAddUnlocated}>+ Add{side ? "" : " instrument"}</button>
+          <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
           <button className="mini-button" disabled={!groups.length} onClick={() => onExpandAll(groups.map((group) => `group:${group.key}`))}>Expand all</button>
           <button className="mini-button" disabled={!expanded.size} onClick={() => onExpandAll(null)}>Collapse all</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
@@ -254,7 +284,7 @@ export function ResultsDrawer({
                           {!side && <td className="px-3 py-1.5" />}
                           <td className="px-3 py-1.5 text-right font-mono tabular-nums">{tag.occurrences.length}</td>
                           <td className="px-3 py-1.5"><StatusSummary rows={tag.occurrences} /></td>
-                          <td className="px-4 py-1.5">{edit?.key === tagKey ? null : actions(tagKey, tag.tag, tag.occurrences)}</td>
+                          <td className="px-4 py-1.5">{edit?.key === tagKey ? null : actions(tagKey, tag.tag, tag.occurrences, tag)}</td>
                         </tr>,
                         ...(!tagOpen ? [] : tag.occurrences.map((row, index) => {
                           const rowKey = row.id;
@@ -268,7 +298,8 @@ export function ResultsDrawer({
                                   <span className="flex flex-wrap items-center gap-2">
                                     <span className={row.status === "rejected" ? "text-body line-through" : ""}>Location {index + 1}</span>
                                     <span className="text-body">Sheet {row.page}</span>
-                                    <span className="pill bg-canvas text-body">{row.source === "demo" ? "Offline example" : "AI"}</span>
+                                    <span className="pill bg-canvas text-body">{row.source === "demo" ? "Offline example" : row.source === "manual" ? "Added by you" : "AI"}</span>
+                                    {!row.bbox && <span className="pill bg-amber-500/12 text-amber-700 dark:text-amber-300" title="Not marked on the drawing">Unlocated</span>}
                                     {row.tag !== row.original_tag && <span className="text-body">read as <span className="font-mono">{row.original_tag}</span></span>}
                                   </span>
                                 )}

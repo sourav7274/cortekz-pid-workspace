@@ -1,13 +1,19 @@
 export type Box = [number, number, number, number];
 export type Detection = { tag: string; bbox: Box };
-export type ReviewRow = Detection & {
+export type ReviewRow = {
   id: string;
+  tag: string;
+  /** Null for an instrument the engineer added without marking it on the drawing. */
+  bbox: Box | null;
   original_tag: string;
   page: number;
   regions: number[];
   status: "pending" | "approved" | "rejected";
-  source: "demo" | "live";
+  source: "demo" | "live" | "manual";
 };
+
+export type LocatedRow = ReviewRow & { bbox: Box };
+export const located = (row: ReviewRow): row is LocatedRow => row.bbox !== null;
 
 function normalizedTag(tag: string) {
   return tag.toUpperCase().replace(/[\s-]/g, "");
@@ -30,7 +36,7 @@ export function mergeDetections(
     // The same symbol seen twice (overlapping areas, or the offline example and
     // a live run) is one location, whichever source found it first.
     const match = merged.findIndex((row) =>
-      row.page === page && normalizedTag(row.original_tag) === tag &&
+      row.page === page && row.bbox !== null && normalizedTag(row.original_tag) === tag &&
       overlap(row.bbox, detection.bbox) >= 0.5,
     );
     if (match === -1) {
@@ -41,11 +47,56 @@ export function mergeDetections(
     } else {
       const row = merged[match];
       // A live detection confirms an offline-example row; review state is kept.
-      const confirmed = source === "live" ? "live" : row.source;
+      // An engineer's own mark stays theirs.
+      const confirmed = source === "live" && row.source === "demo" ? "live" : row.source;
       if (!row.regions.includes(region) || confirmed !== row.source) {
         merged[match] = { ...row, source: confirmed, regions: [...new Set([...row.regions, region])].sort((a, b) => a - b) };
       }
     }
   }
   return merged;
+}
+
+// Undo ------------------------------------------------------------------------
+
+/**
+ * One engineer action, stored as the rows it touched before and after (null: absent).
+ * Undo and redo patch only those rows, so detections that arrive from a running
+ * analysis in the meantime are kept.
+ */
+export type Change = { label: string; before: Record<string, ReviewRow | null>; after: Record<string, ReviewRow | null> };
+
+export function diffRows(label: string, previous: ReviewRow[], next: ReviewRow[]): Change | undefined {
+  const old = new Map(previous.map((row) => [row.id, row]));
+  const now = new Map(next.map((row) => [row.id, row]));
+  const before: Change["before"] = {};
+  const after: Change["after"] = {};
+  for (const [id, row] of now) {
+    if (old.get(id) !== row) { before[id] = old.get(id) ?? null; after[id] = row; }
+  }
+  for (const [id, row] of old) {
+    if (!now.has(id)) { before[id] = row; after[id] = null; }
+  }
+  return Object.keys(after).length ? { label, before, after } : undefined;
+}
+
+/** Apply one side of a change. Areas merged into a row since then are kept. */
+export function applyChange(rows: ReviewRow[], side: Change["before"]): ReviewRow[] {
+  const result: ReviewRow[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!(row.id in side)) { result.push(row); continue; }
+    seen.add(row.id);
+    const target = side[row.id];
+    if (target) result.push({ ...target, regions: [...new Set([...target.regions, ...row.regions])].sort((a, b) => a - b) });
+  }
+  for (const [id, target] of Object.entries(side)) {
+    if (target && !seen.has(id)) result.push(target);
+  }
+  return result;
+}
+
+export function newRowId() {
+  const random = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `manual-${random}`;
 }

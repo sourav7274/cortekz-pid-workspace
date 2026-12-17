@@ -49,6 +49,14 @@ Click **Analyze drawing** after uploading. The app checks all sheets, skips comp
 
 Analysis diagnostics show completed request token usage and gateway spending when available. Set `CORTEKZ_ANALYSIS_WORKERS` and `CORTEKZ_ANALYSIS_MAX_REQUESTS` to adjust concurrency and the per-run request cap. The gateway enforces the actual monetary budget. Run the backend with one server worker. Runs are saved to the local history as areas finish. A run that was active when the server stopped is marked partial, and its unfinished areas can be retried.
 
+## Correct the results
+
+- **Mark a missing instrument:** press **A** (or the mark tool), drag a box around the symbol and type its tag. An existing tag gains a location without becoming a second ID; a new tag creates an instrument under its prefix. The tool stays on so several symbols can be marked in a row, and offers the last tag. Space + drag pans; Esc finishes.
+- **Add location:** in a tag's row, starts marking with that tag.
+- **Add instrument:** adds a tag without a location. It's flagged **Unlocated** in the register and the workbook until you use **Mark on drawing** in its row.
+- **Undo:** every review action can be undone with the Undo button, the notification's Undo, or Ctrl+Z (redo: Ctrl+Shift+Z or Ctrl+Y). **Undo all** reverts every change after a warning; Redo brings them back one at a time. The history is saved with the review.
+- Rows you add are labelled **Added by you** and exported with the source **Engineer**. They can be deleted; detections are rejected instead.
+
 ## History
 
 The start screen and the **Recent** menu list earlier drawings with their review progress and analysis status. Uploading a file with the same contents as an earlier upload, detected by SHA-256, offers to open the earlier results or upload it again as a separate copy. Removing a drawing from history deletes its files, review and runs from this computer.
@@ -61,6 +69,6 @@ Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t b
 
 Upload the original assessment `P&ID.pdf` and click **Load offline example**. The example uses manually entered tags and boxes from Regions 12 and 13. Eight detections merge into five review rows. These rows are labeled **Offline example** in the workspace and **Manual demo fixture** in Excel.
 
-Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to exclude it from the export. The workbook includes pending and approved rows with their status, original tag, source, and normalized sheet coordinates. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
+Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to exclude it from the export. The workbook includes pending and approved rows with their status, original tag, source, whether they are marked or unlocated, and normalized sheet coordinates. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
 
 The app merges detections when the normalized tag and sheet match and the boxes overlap sufficiently, whichever source found them. It keeps separate rows for the same tag at different locations.

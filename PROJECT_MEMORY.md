@@ -11,8 +11,8 @@ Discussion notes, 17 December 2026. These are plans unless marked implemented.
 - Switch coloring between instrument type and review status. Save the local tag-prefix dictionary for after initial trials. Respect project-specific legends and flag unknown types.
 - Process one document at a time. Use SQLite for local history and show recent drawings. Detect identical uploads by content hash. Offer to reopen existing results, cancel, or analyze anyway. Preserve earlier work. **Implemented in Phase 2** (`backend/app/store.py`; review autosaves, the open drawing is in the URL hash; legacy upload folders join history when reopened; mocked UI test runs use a temporary `CORTEKZ_DATA`).
 - After bounded retries, mark failed areas on the sheet, show partial coverage and offer retry failed areas or rerun all.
-- Support individual undo via button and keyboard. Undo all requires an explicit button and warning confirmation.
-- Allow manual entries without coordinates and flag them as unlocated in the UI and workbook.
+- Support individual undo via button and keyboard. Undo all requires an explicit button and warning confirmation. **Implemented in Phase 4** (row-level change patches in `review.ts`, so undo never removes detections that arrived later; stacks saved with the review, max 200).
+- Allow manual entries without coordinates and flag them as unlocated in the UI and workbook. **Implemented in Phase 4.**
 - Provide an Excel export dialog with sheet and evidence options. Allow a choice of records, defaulting to all except rejected. Keep identifier and count information prominent.
 
 - No wasted side space and no unnecessary page scrolling: the workspace fills the viewport; only panels scroll internally.
@@ -22,8 +22,8 @@ Discussion notes, 17 December 2026. These are plans unless marked implemented.
 
 ## Manual corrections in priority order
 
-1. Case A. Add a missing location to an existing instrument by marking it on the drawing. Recompute occurrences without duplicating a unique tag.
-2. Case B. Create a missing instrument, including a new type if needed. Support marking multiple instances and entering distinct tags.
+1. Case A (**implemented in Phase 4**). Add a missing location to an existing instrument by marking it on the drawing. Recompute occurrences without duplicating a unique tag.
+2. Case B (**implemented in Phase 4**; type comes from the tag prefix, a custom type list waits for the tag dictionary). Create a missing instrument, including a new type if needed. Support marking multiple instances and entering distinct tags.
 3. Case C. Defer **Find similar symbols** until A and B work. Require engineer review before adding suggestions. Test thoroughly on unseen sheets, dense areas, scans, varied scales and rotations, visually similar symbols with different tags, and tile boundaries. Measure misses, false matches and duplicates separately from tag-reading errors. Compare shape or template matching, OCR and targeted vision as experiments.
 
 ## Current baseline

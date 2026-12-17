@@ -54,6 +54,13 @@ export type PrefixGroup = { key: string; prefix: string; type: Category; tags: T
 
 const collator = new Intl.Collator(undefined, { numeric: true });
 
+/** Sheet order, top to bottom then left to right; unlocated entries last. */
+function byPosition(a: ReviewRow, b: ReviewRow) {
+  if (a.page !== b.page) return a.page - b.page;
+  if (!a.bbox || !b.bbox) return (a.bbox ? 0 : 1) - (b.bbox ? 0 : 1);
+  return a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0];
+}
+
 /** Group occurrences by prefix, then by tag. Rows that differ only in spacing or hyphens share a tag. */
 export function groupRows(rows: ReviewRow[], query = ""): PrefixGroup[] {
   const needle = normalizedTag(query);
@@ -80,7 +87,7 @@ export function groupRows(rows: ReviewRow[], query = ""): PrefixGroup[] {
     .map((group) => ({
       ...group,
       tags: group.tags
-        .map((tag) => ({ ...tag, occurrences: [...tag.occurrences].sort((a, b) => a.page - b.page || a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0]) }))
+        .map((tag) => ({ ...tag, occurrences: [...tag.occurrences].sort(byPosition) }))
         .sort((a, b) => collator.compare(a.tag, b.tag)),
     }))
     .sort((a, b) => typeRank(a) - typeRank(b) || collator.compare(a.prefix, b.prefix));

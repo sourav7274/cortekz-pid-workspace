@@ -4,7 +4,10 @@ import { Canvas, type CanvasBox, type FocusRequest, type Tool } from "./Canvas";
 import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
 import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection } from "./ResultsDrawer";
-import { mergeDetections, type Box, type Detection, type ReviewRow } from "./review";
+import { AddUnlocatedDialog, MarkForm, tagOutcome } from "./manual";
+import {
+  applyChange, diffRows, located, mergeDetections, newRowId, type Box, type Change, type Detection, type ReviewRow,
+} from "./review";
 import { DuplicateUpload, uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 import {
   DuplicateDialog, RecentMenu, StartScreen, drawingFromUrl, fetchRecent, fetchSession, removeDrawing, saveReview, setDrawingUrl,
@@ -12,7 +15,10 @@ import {
 } from "./history";
 
 type Theme = "light" | "dark";
-type Confirm = { kind: "stop" } | { kind: "reanalyze" } | { kind: "remove"; item: DrawingSummary };
+type Confirm = { kind: "stop" } | { kind: "reanalyze" } | { kind: "remove"; item: DrawingSummary } | { kind: "undoAll" };
+/** A box marked on the drawing, waiting for its tag. */
+type Draft = { box: Box; page: number };
+const UNDO_LIMIT = 200;
 type SaveState = "idle" | "saving" | "saved" | "error";
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -53,6 +59,7 @@ const icons = {
   panelBottom: "M4 4h16v16H4zM4 15h16",
   panelSide: "M4 4h16v16H4zM15 4v16",
   sparkle: "M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3z",
+  mark: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M12 9v6M9 12h6",
 };
 
 function ToolButton({ active, label, shortcut, onClick, children }: {
@@ -97,7 +104,7 @@ export function App() {
   const [workspaceSize, setWorkspaceSize] = useState({ w: 0, h: 0 });
   const [drawerHeight, setDrawerHeight] = useState<number>();
   const [drawerWidth, setDrawerWidth] = useState<number>();
-  const [layout, setLayout] = useState<Layout>(() => stored("cortekz-layout", ["bottom", "side"] as const, "bottom"));
+  const [layout, setLayout] = useState<Layout>(() => stored("cortekz-layout", ["bottom", "side"] as const, "side"));
   const [confirm, setConfirm] = useState<Confirm>();
   const [duplicate, setDuplicate] = useState<{ file: File; matches: DrawingSummary[] }>();
   const [recent, setRecent] = useState<DrawingSummary[]>();
@@ -108,6 +115,17 @@ export function App() {
   const saveTimer = useRef<number>(undefined);
   const skipSave = useRef(false);
   const inFlight = useRef<string>(undefined); // drawing being opened
+  const [past, setPast] = useState<Change[]>([]);
+  const [future, setFuture] = useState<Change[]>([]);
+  const [draft, setDraft] = useState<Draft>();
+  const [markTag, setMarkTag] = useState(""); // tag offered for the next mark
+  const [placing, setPlacing] = useState<ReviewRow>(); // unlocated row being marked
+  const [addOpen, setAddOpen] = useState(false);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  // Read by undo and redo, which can run from a toast rendered earlier.
+  const history = useRef({ past, future });
+  history.current = { past, future };
 
   const uploading = Boolean(uploadProgress);
   const runActive = analysisActive(run);
@@ -162,14 +180,14 @@ export function App() {
     if (skipSave.current) { skipSave.current = false; return; }
     pendingSave.current = {
       id: drawing.id,
-      body: JSON.stringify({ rows, ingested: [...ingested.current], run_id: run?.id ?? null }),
+      body: JSON.stringify({ rows, ingested: [...ingested.current], run_id: run?.id ?? null, undo: past, redo: future }),
     };
     setSaveState("saving");
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => void flushSave(), 600);
     // Saved on row changes only; the run id rides along.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, drawing, flushSave]);
+  }, [rows, past, future, drawing, flushSave]);
 
   useEffect(() => {
     const onHide = () => { void flushSave(true); };
@@ -191,6 +209,9 @@ export function App() {
     setPageIndex(0);
     setImageFailed(false);
     setRows(session.review?.rows ?? []);
+    setPast(session.review?.undo ?? []);
+    setFuture(session.review?.redo ?? []);
+    resetMarking();
     ingested.current = new Set(session.review?.ingested ?? []);
     cancelledRun.current = undefined;
     setRun(session.analysis ?? undefined);
@@ -237,6 +258,113 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // Edits and undo -----------------------------------------------------------
+
+  /** Apply an engineer's change to the rows and record it for undo. */
+  function commit(label: string, update: (rows: ReviewRow[]) => ReviewRow[], notice?: { title?: string; detail?: string }) {
+    const change = diffRows(label, rowsRef.current, update(rowsRef.current));
+    if (!change) return;
+    rowsRef.current = applyChange(rowsRef.current, change.after);
+    setRows((current) => applyChange(current, change.after));
+    history.current = { past: [...history.current.past, change].slice(-UNDO_LIMIT), future: [] };
+    setPast(history.current.past);
+    setFuture([]);
+    setNotice({ kind: "success", title: notice?.title ?? label, detail: notice?.detail, action: { label: "Undo", onClick: undo } });
+  }
+
+  function undo() {
+    const change = history.current.past.at(-1);
+    if (!change) return;
+    history.current = { past: history.current.past.slice(0, -1), future: [...history.current.future, change].slice(-UNDO_LIMIT) };
+    setRows((current) => applyChange(current, change.before));
+    setPast(history.current.past);
+    setFuture(history.current.future);
+    setNotice({ kind: "success", title: `Undid: ${change.label}`, action: { label: "Redo", onClick: redo } });
+  }
+
+  function redo() {
+    const change = history.current.future.at(-1);
+    if (!change) return;
+    history.current = { past: [...history.current.past, change].slice(-UNDO_LIMIT), future: history.current.future.slice(0, -1) };
+    setRows((current) => applyChange(current, change.after));
+    setPast(history.current.past);
+    setFuture(history.current.future);
+    setNotice({ kind: "success", title: `Redid: ${change.label}`, action: { label: "Undo", onClick: undo } });
+  }
+
+  function undoAll() {
+    setConfirm(undefined);
+    const changes = history.current.past;
+    if (!changes.length) return;
+    history.current = { past: [], future: [...history.current.future, ...[...changes].reverse()].slice(-UNDO_LIMIT) };
+    setRows((current) => changes.reduceRight((rowsNow, change) => applyChange(rowsNow, change.before), current));
+    setPast([]);
+    setFuture(history.current.future);
+    setNotice({ kind: "success", title: `Undid ${changes.length} changes`, detail: "Redo brings them back one at a time." });
+  }
+
+  function resetMarking() {
+    setDraft(undefined);
+    setPlacing(undefined);
+    setMarkTag("");
+    setTool((current) => current === "mark" ? "pan" : current);
+  }
+
+  function startMarking(tag = "") {
+    setPlacing(undefined);
+    setDraft(undefined);
+    setMarkTag(tag);
+    setTool("mark");
+  }
+
+  function selectAdded(row: ReviewRow) {
+    const key = normalizedTag(row.tag);
+    setSelection({ kind: "tag", key });
+    setFocusedId(row.id);
+    expand(`group:${tagPrefix(row.tag)}`, `tag:${key}`);
+  }
+
+  // A box was drawn with the mark tool.
+  function marked(box: Box) {
+    if (!page) return;
+    if (placing) {
+      const row = placing;
+      commit(`Marked ${row.tag} on sheet ${page.number}`, (current) =>
+        current.map((item) => item.id === row.id ? { ...item, bbox: box, page: page.number } : item));
+      selectAdded(row);
+      resetMarking();
+      return;
+    }
+    setDraft({ box, page: page.number });
+  }
+
+  function addMarked(tag: string) {
+    if (!draft) return;
+    const outcome = tagOutcome(tag, rowsRef.current);
+    const existing = rowsRef.current.find((row) => normalizedTag(row.tag) === normalizedTag(tag));
+    const row: ReviewRow = {
+      id: newRowId(), tag: existing?.tag ?? tag, original_tag: tag, bbox: draft.box, page: draft.page,
+      regions: [], status: "approved", source: "manual",
+    };
+    commit(outcome?.existing ? `Added a location to ${row.tag}` : `Added ${row.tag}`, (current) => [...current, row],
+      { detail: "Mark another symbol, or press Esc to finish." });
+    selectAdded(row);
+    setMarkTag(row.tag);
+    setDraft(undefined);
+  }
+
+  function addUnlocated(tag: string, pageNumber: number) {
+    const existing = rowsRef.current.find((row) => normalizedTag(row.tag) === normalizedTag(tag));
+    const row: ReviewRow = {
+      id: newRowId(), tag: existing?.tag ?? tag, original_tag: tag, bbox: null, page: pageNumber,
+      regions: [], status: "approved", source: "manual",
+    };
+    commit(`Added ${row.tag} without a location`, (current) => [...current, row],
+      { detail: "Use Mark on drawing in its row when you find it." });
+    selectAdded(row);
+    setAddOpen(false);
+  }
+
   // Back to the start screen. The review is saved first; a running analysis keeps going
   // on the server and is picked up again when the drawing is reopened.
   async function goHome() {
@@ -244,6 +372,9 @@ export function App() {
     await flushSave();
     setDrawing(undefined);
     setRows([]);
+    setPast([]);
+    setFuture([]);
+    resetMarking();
     setRun(undefined);
     ingested.current = new Set();
     setSelection(undefined);
@@ -407,11 +538,10 @@ export function App() {
       const response = await fetch(`/api/drawings/${drawing.id}/demo`);
       if (!response.ok) throw new Error("The offline example could not be loaded. Try uploading the assessment PDF again.");
       const detections: Record<string, Detection[]> = await response.json();
-      setRows((current) => Object.entries(detections).reduce(
+      commit("Loaded the offline example", (current) => Object.entries(detections).reduce(
         (merged, [region, items]) => mergeDetections(merged, items, 1, Number(region), "demo"), current,
-      ));
+      ), { title: "Offline example loaded", detail: "These tags were entered by hand for testing." });
       setPageIndex(0);
-      setNotice({ kind: "success", title: "Offline example loaded", detail: "These tags were entered by hand for testing." });
     } catch (reason) {
       showError("Example could not be loaded", reason, "Try again.");
     } finally {
@@ -490,7 +620,8 @@ export function App() {
     setFocusedId(undefined);
   }
 
-  function focusOn(items: ReviewRow[]) {
+  function focusOn(all: ReviewRow[]) {
+    const items = all.filter(located);
     if (!drawing || !items.length) return;
     const onPage = items.filter((row) => row.page === page?.number);
     const target = onPage.length ? onPage : items.filter((row) => row.page === items[0].page);
@@ -546,13 +677,29 @@ export function App() {
         return;
       }
       const target = event.target as HTMLElement | null;
-      if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
-      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      const typing = target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+      const dialogOpen = document.querySelector("dialog[open]");
+      // Undo and redo the review; text fields keep their own undo.
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !typing && !dialogOpen && drawing) {
+        const key = event.key.toLowerCase();
+        if (key === "z" || key === "y") {
+          event.preventDefault();
+          if (key === "y" || event.shiftKey) redo(); else undo();
+        }
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey || dialogOpen || typing || !drawing) return;
       const key = event.key.toLowerCase();
-      if (key === "m") setTool((current) => current === "magnify" ? "pan" : "magnify");
-      else if (key === "v") setTool("pan");
+      if (key === "m") { resetMarking(); setTool((current) => current === "magnify" ? "pan" : "magnify"); }
+      else if (key === "a") { if (tool === "mark") resetMarking(); else startMarking(); }
+      else if (key === "v") { resetMarking(); setTool("pan"); }
       else if (key === "h") setShowBoxes((current) => !current);
-      else if (key === "escape") { if (tool === "magnify") setTool("pan"); else clearSelection(); }
+      else if (key === "escape") {
+        if (draft) setDraft(undefined);
+        else if (tool === "mark") resetMarking();
+        else if (tool === "magnify") setTool("pan");
+        else clearSelection();
+      }
       else if (key === "arrowright" && ordered.length > 1) step(1);
       else if (key === "arrowleft" && ordered.length > 1) step(-1);
       else return;
@@ -564,7 +711,7 @@ export function App() {
 
   // Canvas content -----------------------------------------------------------
 
-  const pageRows = rows.filter((row) => row.page === page?.number);
+  const pageRows = rows.filter(located).filter((row) => row.page === page?.number);
   const categories = categoryList(colorMode);
   const counts = new Map<string, number>();
   for (const row of pageRows) {
@@ -684,12 +831,16 @@ export function App() {
             ) : (
               <Canvas key={pageUrl} src={`${pageUrl}/preview`} detailSrc={`${pageUrl}/detail`} viewSrc={viewSrc} boxes={boxes} failed={failed}
                 showBoxes={showBoxes} hover={hover} tool={tool} lensZoom={lensZoom} focus={focus}
+                draft={draft?.page === page.number ? draft.box : undefined} onMark={marked}
+                draftForm={draft && <MarkForm key={draft.box.join()} rows={rows} initialTag={markTag} page={draft.page}
+                  onSave={addMarked} onCancel={() => setDraft(undefined)} />}
                 onBoxClick={(id) => { const row = rows.find((item) => item.id === id); if (row) selectOccurrence(row, false); }}
                 onBackgroundClick={clearSelection} onError={() => setImageFailed(true)}>
 
                 <div className="floating-panel absolute top-3 left-3 z-10 flex flex-col gap-0.5 p-1" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
-                  <ToolButton active={tool === "pan"} label="Select and pan" shortcut="V" onClick={() => setTool("pan")}><Icon path={icons.hand} /></ToolButton>
-                  <ToolButton active={tool === "magnify"} label="Magnifier" shortcut="M" onClick={() => setTool(tool === "magnify" ? "pan" : "magnify")}><Icon path={icons.lens} /></ToolButton>
+                  <ToolButton active={tool === "pan"} label="Select and pan" shortcut="V" onClick={() => { resetMarking(); setTool("pan"); }}><Icon path={icons.hand} /></ToolButton>
+                  <ToolButton active={tool === "magnify"} label="Magnifier" shortcut="M" onClick={() => { resetMarking(); setTool(tool === "magnify" ? "pan" : "magnify"); }}><Icon path={icons.lens} /></ToolButton>
+                  <ToolButton active={tool === "mark"} label="Mark a missing instrument" shortcut="A" onClick={() => tool === "mark" ? resetMarking() : startMarking()}><Icon path={icons.mark} /></ToolButton>
                   {tool === "magnify" && (
                     <div className="flex flex-col gap-0.5 border-t border-line pt-0.5" role="group" aria-label="Magnification">
                       {[2, 3, 5].map((value) => (
@@ -761,6 +912,18 @@ export function App() {
                   </div>
                 )}
 
+                {tool === "mark" && !draft && (
+                  <div className="floating-panel feedback-in absolute bottom-16 left-1/2 z-10 flex -translate-x-1/2 items-center gap-3 px-3 py-2 text-xs" role="status">
+                    <span>
+                      {placing ? <>Draw a box around <span className="font-mono font-semibold">{placing.tag}</span></>
+                        : markTag ? <>Draw a box around another <span className="font-mono font-semibold">{markTag}</span> or any missing symbol</>
+                          : "Draw a box around a missing symbol"}
+                      <span className="text-body"> · Space + drag to pan · Esc to finish</span>
+                    </span>
+                    <button className="mini-button" onClick={resetMarking}>Done</button>
+                  </div>
+                )}
+
                 {run && !cardHidden && (
                   <div className="absolute top-3 right-3 z-10">
                     <AnalysisCard run={run} found={detections} disabled={Boolean(busy)}
@@ -792,10 +955,25 @@ export function App() {
             onSelectOccurrence={(_, row) => selectOccurrence(row)}
             onUpdate={(ids, update) => {
               const set = new Set(ids);
-              setRows((current) => current.map((row) => set.has(row.id) ? { ...row, ...update } : row));
+              const tag = rows.find((row) => set.has(row.id))?.tag ?? "";
+              const many = ids.length > 1 ? ` (${ids.length} locations)` : "";
+              const label = update.tag ? `Renamed ${tag} to ${update.tag}${many}`
+                : `${update.status === "rejected" ? "Rejected" : update.status === "approved" ? "Approved" : "Restored"} ${tag}${many}`;
+              commit(label, (current) => current.map((row) => set.has(row.id) ? { ...row, ...update } : row));
               if (update.tag) setSelection({ kind: "tag", key: normalizedTag(update.tag) });
-              const many = ids.length > 1 ? ` · ${ids.length} locations` : "";
-              setNotice({ kind: "success", title: update.tag ? `Saved as ${update.tag}${many}` : update.status === "rejected" ? `Rejected${many}` : update.status === "approved" ? `Approved${many}` : `Restored${many}` });
+            }}
+            onDelete={(ids) => {
+              const set = new Set(ids);
+              const tag = rows.find((row) => set.has(row.id))?.tag ?? "";
+              commit(`Deleted a location of ${tag}`, (current) => current.filter((row) => !set.has(row.id)));
+              if (focusedId && set.has(focusedId)) setFocusedId(undefined);
+            }}
+            onAddLocation={(tag) => { selectTag(tag); startMarking(tag.tag); }}
+            onPlace={(row) => { startMarking(row.tag); setPlacing(row); setPageIndex(Math.max(0, drawing.pages.findIndex((item) => item.number === row.page))); }}
+            onAddUnlocated={() => setAddOpen(true)}
+            history={{
+              undo: past.at(-1)?.label, redo: future.at(-1)?.label, count: past.length,
+              onUndo: undo, onRedo: redo, onUndoAll: () => setConfirm({ kind: "undoAll" }),
             }}
             empty={
               <div className="flex flex-wrap items-center gap-3 p-6 text-sm text-body">
@@ -848,6 +1026,15 @@ export function App() {
         <p><span className="font-medium text-ink">{confirm?.kind === "remove" ? confirm.item.name : ""}</span> and its review and analysis results are deleted from this computer.</p>
         <p>This can't be undone. Export to Excel first if you need the results.</p>
       </ConfirmDialog>
+      <ConfirmDialog open={confirm?.kind === "undoAll"} title={`Undo all ${past.length} changes?`} confirm="Undo all" cancel="Cancel" danger
+        onConfirm={undoAll} onCancel={() => setConfirm(undefined)}>
+        <p>Every approval, rejection, correction and added instrument in this review is reverted, back to the detections as they arrived.</p>
+        <p>You can bring changes back one at a time with Redo.</p>
+      </ConfirmDialog>
+      {drawing && (
+        <AddUnlocatedDialog open={addOpen} rows={rows} pages={drawing.pages.map((item) => item.number)} defaultPage={page?.number ?? 1}
+          onSave={addUnlocated} onClose={() => setAddOpen(false)} />
+      )}
       <DuplicateDialog file={duplicate?.file} matches={duplicate?.matches ?? []}
         onOpen={(item) => { setDuplicate(undefined); void openDrawing(item.id); }}
         onUploadAnyway={() => { const file = duplicate?.file; setDuplicate(undefined); if (file) void upload(file, "allow"); }}

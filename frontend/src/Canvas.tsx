@@ -3,13 +3,15 @@ import type { Box } from "./review";
 
 export type CanvasBox = { id: string; bbox: Box; color: string; label: string; state: "normal" | "selected" | "dim" };
 export type FocusRequest = { boxes: Box[]; key: number };
-export type Tool = "pan" | "magnify";
+export type Tool = "pan" | "magnify" | "mark";
 
 type View = { s: number; x: number; y: number };
 type Point = { x: number; y: number };
 
 const MAX_ZOOM = 10; // times the fit-to-screen scale
 const LENS = 260;
+const MIN_MARK = 6; // screen pixels; smaller drags count as clicks
+const FORM_WIDTH = 320;
 const DETAIL_WIDTH = 6000; // long edge of the /detail render
 const VIEW_MAX = 4096; // largest sharp view the backend renders
 
@@ -20,7 +22,8 @@ function editable(target: EventTarget | null) {
 }
 
 export function Canvas({
-  src, detailSrc, viewSrc, boxes, failed, showBoxes, hover, tool, lensZoom, focus, onBoxClick, onBackgroundClick, onError, children,
+  src, detailSrc, viewSrc, boxes, failed, showBoxes, hover, tool, lensZoom, focus, draft, draftForm, onMark,
+  onBoxClick, onBackgroundClick, onError, children,
 }: {
   src: string;
   detailSrc: string;
@@ -33,6 +36,11 @@ export function Canvas({
   tool: Tool;
   lensZoom: number;
   focus?: FocusRequest;
+  /** A marked box waiting for its tag, and the form shown beside it. */
+  draft?: Box;
+  draftForm?: ReactNode;
+  /** Called with a box drawn with the mark tool. */
+  onMark?: (box: Box) => void;
   onBoxClick: (id: string) => void;
   onBackgroundClick: () => void;
   onError: () => void;
@@ -49,7 +57,9 @@ export function Canvas({
   const [hovered, setHovered] = useState<string>();
   const [dragging, setDragging] = useState(false);
   const [sharp, setSharp] = useState<Sharp>();
-  const drag = useRef<{ id: number; start: Point; view: View; moved: boolean }>(undefined);
+  const drag = useRef<{ id: number; start: Point; view: View; moved: boolean; draw: boolean }>(undefined);
+  const [drawn, setDrawn] = useState<Box>();
+  const [space, setSpace] = useState(false); // held Space pans while marking
   const moved = useRef(false); // true once the user has panned or zoomed
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -191,6 +201,36 @@ export function Canvas({
 
   useEffect(() => { if (tool !== "magnify") setLock(undefined); }, [tool]);
 
+  useEffect(() => {
+    if (tool !== "mark") { setSpace(false); return; }
+    const down = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || editable(event.target)) return;
+      event.preventDefault();
+      setSpace(true);
+    };
+    const up = (event: KeyboardEvent) => { if (event.code === "Space") setSpace(false); };
+    const blur = () => setSpace(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, [tool]);
+
+  function boxBetween(a: Point, b: Point): Box | undefined {
+    const from = toDrawing(a);
+    const to = toDrawing(b);
+    if (!from || !to) return undefined;
+    const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+    return [
+      clamp01(Math.min(from.x, to.x)), clamp01(Math.min(from.y, to.y)),
+      clamp01(Math.max(from.x, to.x)), clamp01(Math.max(from.y, to.y)),
+    ];
+  }
+
   function local(event: { clientX: number; clientY: number }): Point {
     const rect = wrap.current!.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
@@ -229,11 +269,12 @@ export function Canvas({
   return (
     <div className="relative h-full w-full overflow-hidden">
     <div ref={wrap}
-      className={`absolute inset-0 touch-none select-none ${dragging ? "cursor-grabbing" : tool === "magnify" ? "cursor-crosshair" : hoveredBox ? "cursor-pointer" : "cursor-grab"}`}
+      className={`absolute inset-0 touch-none select-none ${dragging ? "cursor-grabbing" : tool === "mark" ? (space ? "cursor-grab" : "cursor-crosshair") : tool === "magnify" ? "cursor-crosshair" : hoveredBox ? "cursor-pointer" : "cursor-grab"}`}
       onPointerDown={(event) => {
         if (event.button !== 0 && event.button !== 1) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { id: event.pointerId, start: local(event), view: viewRef.current, moved: false };
+        const draw = tool === "mark" && event.button === 0 && !space;
+        drag.current = { id: event.pointerId, start: local(event), view: viewRef.current, moved: false, draw };
       }}
       onPointerMove={(event) => {
         const point = local(event);
@@ -242,6 +283,11 @@ export function Canvas({
         if (current && current.id === event.pointerId) {
           const dx = point.x - current.start.x;
           const dy = point.y - current.start.y;
+          if (current.draw) {
+            if (!current.moved && Math.hypot(dx, dy) > 4) { current.moved = true; setHovered(undefined); }
+            if (current.moved) setDrawn(boxBetween(current.start, point));
+            return;
+          }
           if (!current.moved && Math.hypot(dx, dy) > 4) { current.moved = true; setDragging(true); setHovered(undefined); }
           if (current.moved) {
             moved.current = true;
@@ -256,6 +302,13 @@ export function Canvas({
         const current = drag.current;
         drag.current = undefined;
         setDragging(false);
+        if (current?.draw && current.moved) {
+          setDrawn(undefined);
+          const point = local(event);
+          const box = boxBetween(current.start, point);
+          if (box && Math.abs(point.x - current.start.x) >= MIN_MARK && Math.abs(point.y - current.start.y) >= MIN_MARK) onMark?.(box);
+          return;
+        }
         if (!current || current.moved || event.button !== 0) return;
         const point = local(event);
         if (tool === "magnify") { setLock(lock ? undefined : point); return; }
@@ -263,7 +316,7 @@ export function Canvas({
         if (target) onBoxClick(target.id);
         else onBackgroundClick();
       }}
-      onPointerCancel={() => { drag.current = undefined; setDragging(false); }}
+      onPointerCancel={() => { drag.current = undefined; setDragging(false); setDrawn(undefined); }}
       onPointerLeave={() => { if (!drag.current) { setPointer(undefined); setHovered(undefined); } }}
       onDoubleClick={(event) => { if (tool === "pan") zoomAt(local(event), 2, true); }}
     >
@@ -291,6 +344,10 @@ export function Canvas({
             <rect key={`failed-${index}`} x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]}
               fill="rgba(220,38,38,.06)" stroke="#dc2626" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
           ))}
+          {[drawn, draft].filter((box): box is Box => Boolean(box)).map((box, index) => (
+            <rect key={`mark-${index}`} x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]}
+              fill="rgba(37,99,235,.08)" stroke="#2563eb" strokeWidth={2} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" />
+          ))}
           {visible.map((box) => {
             const active = box.state === "selected" || box.id === hovered;
             return (
@@ -305,7 +362,7 @@ export function Canvas({
         </svg>
       </div>
 
-      {hoveredBox && pointer && !dragging && tool === "pan" && (
+      {hoveredBox && pointer && !dragging && tool !== "magnify" && !draft && (
         <div className="pointer-events-none absolute z-10 rounded-md bg-ink px-2 py-1 font-mono text-xs font-medium text-canvas shadow-lg"
           style={{ left: pointer.x + 14, top: pointer.y + 14 }}>{hoveredBox.label}</div>
       )}
@@ -324,6 +381,20 @@ export function Canvas({
         </div>
       )}
     </div>
+
+      {draft && draftForm && natural && (() => {
+        const left = view.x + draft[0] * natural.w * view.s;
+        const right = view.x + draft[2] * natural.w * view.s;
+        const top = view.y + draft[1] * natural.h * view.s;
+        const bottom = view.y + draft[3] * natural.h * view.s;
+        const x = Math.min(Math.max(8, (left + right) / 2 - FORM_WIDTH / 2), Math.max(8, size.w - FORM_WIDTH - 8));
+        const below = bottom + 10 + 200 < size.h;
+        return (
+          <div className="absolute z-20" style={{ left: x, width: FORM_WIDTH, ...(below ? { top: bottom + 10 } : { bottom: size.h - top + 10 }) }}>
+            {draftForm}
+          </div>
+        );
+      })()}
 
       <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-line bg-surface/95 p-1 shadow-lg backdrop-blur"
         role="group" aria-label="Zoom">

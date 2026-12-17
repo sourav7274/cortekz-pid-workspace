@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-export type Notice = { kind: "success" | "error"; title: string; detail?: string };
+export type Notice = { kind: "success" | "error"; title: string; detail?: string; action?: { label: string; onClick: () => void } };
 
 export function Spinner() {
   return <span className="spinner" aria-hidden="true" />;
@@ -23,6 +23,9 @@ export function Toast({ notice, onDismiss, bottom, right }: { notice?: Notice; o
           <p className="text-sm font-semibold">{notice.title}</p>
           {notice.detail && <p className="mt-1 text-xs wrap-break-word text-body">{notice.detail}</p>}
         </div>
+        {notice.action && (
+          <button type="button" className="mini-button shrink-0 font-semibold text-accent" onClick={() => { notice.action?.onClick(); }}>{notice.action.label}</button>
+        )}
         <button type="button" className="rounded-md px-2 text-lg leading-6 text-body hover:bg-canvas" aria-label="Dismiss notification" onClick={onDismiss}>×</button>
       </div>}
     </div>

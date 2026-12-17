@@ -39,6 +39,8 @@ class Instrument(BaseModel):
     @field_validator("bbox")
     @classmethod
     def check_box(cls, box):
+        if box is None:  # only review rows may be unlocated; see ReviewRow
+            return box
         # Boxes often overshoot the crop edge slightly; clamp small overshoots.
         if any(value < -0.05 or value > 1.05 for value in box):
             raise ValueError("Box is outside the crop.")

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Modal, type Analysis } from "./AnalysisPanel";
 import { Spinner } from "./feedback";
-import type { ReviewRow } from "./review";
+import type { Change, ReviewRow } from "./review";
 import type { Drawing } from "./upload";
 
 export type DrawingSummary = {
@@ -17,7 +17,10 @@ export type DrawingSummary = {
   analysis: { status: Analysis["status"]; areas: number; done: number } | null;
 };
 
-export type SavedReview = { rows: ReviewRow[]; ingested: string[]; run_id: string | null; updated_at?: string };
+export type SavedReview = {
+  rows: ReviewRow[]; ingested: string[]; run_id: string | null; updated_at?: string;
+  undo?: Change[]; redo?: Change[];
+};
 export type Session = { drawing: Drawing; review: SavedReview | null; analysis: Analysis | null };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
