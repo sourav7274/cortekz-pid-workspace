@@ -5,6 +5,7 @@ import pymupdf
 TILE_SIZE = 1400
 OVERLAP = 180
 PREVIEW_SIZE = 2400
+DETAIL_SIZE = 6000
 MAX_PAGES = 10
 
 
@@ -64,6 +65,12 @@ def describe_page(page: pymupdf.Page) -> dict:
         "has_embedded_text": bool(page.get_text("text").strip()),
         "regions": regions,
     }
+
+
+def render_detail(page: pymupdf.Page) -> bytes:
+    """Full page at high resolution for the magnifier and deep zoom."""
+    scale = DETAIL_SIZE / max(page.rect.width, page.rect.height)
+    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale)).tobytes("png")
 
 
 def render(page: pymupdf.Page, region: list[float] | None = None) -> bytes:

@@ -1,0 +1,292 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { Box } from "./review";
+
+export type CanvasBox = { id: string; bbox: Box; color: string; label: string; state: "normal" | "selected" | "dim" };
+export type FocusRequest = { boxes: Box[]; key: number };
+export type Tool = "pan" | "magnify";
+
+type View = { s: number; x: number; y: number };
+type Point = { x: number; y: number };
+
+const MAX_ZOOM = 10; // times the fit-to-screen scale
+const LENS = 260;
+
+function editable(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+}
+
+export function Canvas({
+  src, detailSrc, boxes, failed, showBoxes, hover, tool, lensZoom, focus, onBoxClick, onBackgroundClick, onError, children,
+}: {
+  src: string;
+  detailSrc: string;
+  boxes: CanvasBox[];
+  failed: Box[];
+  showBoxes: boolean;
+  hover: boolean;
+  tool: Tool;
+  lensZoom: number;
+  focus?: FocusRequest;
+  onBoxClick: (id: string) => void;
+  onBackgroundClick: () => void;
+  onError: () => void;
+  children?: ReactNode;
+}) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [natural, setNatural] = useState<{ w: number; h: number }>();
+  const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 });
+  const [animate, setAnimate] = useState(false);
+  const [detailReady, setDetailReady] = useState(false);
+  const [pointer, setPointer] = useState<Point>();
+  const [lock, setLock] = useState<Point>();
+  const [hovered, setHovered] = useState<string>();
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ id: number; start: Point; view: View; moved: boolean }>(undefined);
+  const moved = useRef(false); // true once the user has panned or zoomed
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  const fitScale = natural && size.w && size.h ? Math.min(size.w / natural.w, size.h / natural.h) * 0.96 : 1;
+  const clamp = useCallback((s: number) => Math.min(fitScale * MAX_ZOOM, Math.max(fitScale * 0.5, s)), [fitScale]);
+
+  const fit = useCallback((animated = true) => {
+    if (!natural || !size.w) return;
+    moved.current = false;
+    setAnimate(animated);
+    setView({ s: fitScale, x: (size.w - natural.w * fitScale) / 2, y: (size.h - natural.h * fitScale) / 2 });
+  }, [fitScale, natural, size]);
+
+  const zoomAt = useCallback((point: Point, factor: number, animated = false) => {
+    moved.current = true;
+    setAnimate(animated);
+    setView((current) => {
+      const s = clamp(current.s * factor);
+      const k = s / current.s;
+      return { s, x: point.x - (point.x - current.x) * k, y: point.y - (point.y - current.y) * k };
+    });
+  }, [clamp]);
+
+  // Track the container size; refit while the user has not moved the drawing.
+  useLayoutEffect(() => {
+    const element = wrap.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => setSize({ w: entry.contentRect.width, h: entry.contentRect.height }));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!moved.current) fit(false);
+  }, [fit]);
+
+  // Load the sharp render in the background, then swap it in.
+  useEffect(() => {
+    setDetailReady(false);
+    const image = new Image();
+    image.onload = () => setDetailReady(true);
+    image.src = detailSrc;
+    return () => { image.onload = null; };
+  }, [detailSrc]);
+
+  // Mouse-wheel and trackpad zoom around the cursor.
+  useEffect(() => {
+    const element = wrap.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = element.getBoundingClientRect();
+      const speed = event.ctrlKey ? 0.01 : 0.0015;
+      zoomAt({ x: event.clientX - rect.left, y: event.clientY - rect.top }, Math.exp(-event.deltaY * speed));
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
+
+  // Fit the requested boxes into view.
+  useEffect(() => {
+    if (!focus || !natural || !size.w || !focus.boxes.length) return;
+    const left = Math.min(...focus.boxes.map((box) => box[0]));
+    const top = Math.min(...focus.boxes.map((box) => box[1]));
+    const right = Math.max(...focus.boxes.map((box) => box[2]));
+    const bottom = Math.max(...focus.boxes.map((box) => box[3]));
+    const width = Math.max((right - left) * natural.w, 1);
+    const height = Math.max((bottom - top) * natural.h, 1);
+    const single = focus.boxes.length === 1;
+    const s = clamp(Math.min(
+      Math.min(size.w / width, size.h / height) * (single ? 0.22 : 0.75),
+      fitScale * (single ? 5 : MAX_ZOOM),
+    ));
+    const centerX = (left + right) / 2 * natural.w;
+    const centerY = (top + bottom) / 2 * natural.h;
+    moved.current = true;
+    setAnimate(true);
+    setView({ s, x: size.w / 2 - centerX * s, y: size.h / 2 - centerY * s });
+    // Only a new request should move the view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.key, natural]);
+
+  useEffect(() => {
+    if (!animate) return;
+    const timer = window.setTimeout(() => setAnimate(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [animate, view]);
+
+  // Keyboard shortcuts that act on the canvas.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (editable(event.target) || event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
+      const center = { x: size.w / 2, y: size.h / 2 };
+      if (event.key === "f" || event.key === "0") fit();
+      else if (event.key === "+" || event.key === "=") zoomAt(center, 1.4, true);
+      else if (event.key === "-") zoomAt(center, 1 / 1.4, true);
+      else if (event.key === "Escape" && lock) { setLock(undefined); event.stopImmediatePropagation(); }
+      else return;
+      event.preventDefault();
+    };
+    // Capture phase, so an Escape that unlocks the lens doesn't also reach the app.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [fit, lock, size, zoomAt]);
+
+  useEffect(() => { if (tool !== "magnify") setLock(undefined); }, [tool]);
+
+  function local(event: { clientX: number; clientY: number }): Point {
+    const rect = wrap.current!.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function toDrawing(point: Point) {
+    if (!natural) return undefined;
+    const { s, x, y } = viewRef.current;
+    return { x: (point.x - x) / (s * natural.w), y: (point.y - y) / (s * natural.h) };
+  }
+
+  function hit(point: Point) {
+    const at = toDrawing(point);
+    if (!at || !natural) return undefined;
+    // A few screen pixels of tolerance makes thin boxes easier to hit.
+    const padX = 3 / (viewRef.current.s * natural.w);
+    const padY = 3 / (viewRef.current.s * natural.h);
+    let best: CanvasBox | undefined;
+    let bestArea = Infinity;
+    for (const box of boxes) {
+      const [l, t, r, b] = box.bbox;
+      if (at.x < l - padX || at.x > r + padX || at.y < t - padY || at.y > b + padY) continue;
+      const area = (r - l) * (b - t);
+      if (area < bestArea) { best = box; bestArea = area; }
+    }
+    return best;
+  }
+
+  const visible = boxes.filter((box) => showBoxes || box.state === "selected" || (hover && box.id === hovered));
+  const hoveredBox = hover ? boxes.find((box) => box.id === hovered) : undefined;
+  const lensAt = tool === "magnify" ? lock ?? pointer : undefined;
+  const lensImage = detailReady ? detailSrc : src;
+  const drawingAt = lensAt && toDrawing(lensAt);
+  const zoomPercent = Math.round(view.s / fitScale * 100);
+
+  return (
+    <div className="relative h-full w-full overflow-hidden">
+    <div ref={wrap}
+      className={`absolute inset-0 touch-none select-none ${dragging ? "cursor-grabbing" : tool === "magnify" ? "cursor-crosshair" : hoveredBox ? "cursor-pointer" : "cursor-grab"}`}
+      onPointerDown={(event) => {
+        if (event.button !== 0 && event.button !== 1) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { id: event.pointerId, start: local(event), view: viewRef.current, moved: false };
+      }}
+      onPointerMove={(event) => {
+        const point = local(event);
+        setPointer(point);
+        const current = drag.current;
+        if (current && current.id === event.pointerId) {
+          const dx = point.x - current.start.x;
+          const dy = point.y - current.start.y;
+          if (!current.moved && Math.hypot(dx, dy) > 4) { current.moved = true; setDragging(true); setHovered(undefined); }
+          if (current.moved) {
+            moved.current = true;
+            setAnimate(false);
+            setView({ ...current.view, x: current.view.x + dx, y: current.view.y + dy });
+          }
+          return;
+        }
+        setHovered(hit(point)?.id);
+      }}
+      onPointerUp={(event) => {
+        const current = drag.current;
+        drag.current = undefined;
+        setDragging(false);
+        if (!current || current.moved || event.button !== 0) return;
+        const point = local(event);
+        if (tool === "magnify") { setLock(lock ? undefined : point); return; }
+        const target = hit(point);
+        if (target) onBoxClick(target.id);
+        else onBackgroundClick();
+      }}
+      onPointerCancel={() => { drag.current = undefined; setDragging(false); }}
+      onPointerLeave={() => { if (!drag.current) { setPointer(undefined); setHovered(undefined); } }}
+      onDoubleClick={(event) => { if (tool === "pan") zoomAt(local(event), 2, true); }}
+    >
+      <div className="absolute top-0 left-0 origin-top-left will-change-transform"
+        style={{
+          width: natural?.w, height: natural?.h,
+          transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})`,
+          transition: animate ? "transform 300ms cubic-bezier(.2,.7,.2,1)" : "none",
+          visibility: natural ? "visible" : "hidden",
+        }}>
+        <img className="block size-full bg-white shadow-[0_0_0_1px_rgba(0,0,0,.08),0_8px_30px_rgba(0,0,0,.12)]"
+          src={detailReady ? detailSrc : src} alt="Drawing sheet" draggable={false} onError={onError}
+          onLoad={(event) => {
+            if (!natural) setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight });
+          }} />
+        <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+          {failed.map((box, index) => (
+            <rect key={`failed-${index}`} x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]}
+              fill="rgba(220,38,38,.06)" stroke="#dc2626" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+          ))}
+          {visible.map((box) => {
+            const active = box.state === "selected" || box.id === hovered;
+            return (
+              <g key={box.id} opacity={box.state === "dim" && box.id !== hovered ? 0.28 : 1} className="canvas-box">
+                {active && <rect x={box.bbox[0]} y={box.bbox[1]} width={box.bbox[2] - box.bbox[0]} height={box.bbox[3] - box.bbox[1]}
+                  fill="none" stroke={box.color} strokeOpacity={0.3} strokeWidth={8} vectorEffect="non-scaling-stroke" />}
+                <rect x={box.bbox[0]} y={box.bbox[1]} width={box.bbox[2] - box.bbox[0]} height={box.bbox[3] - box.bbox[1]}
+                  fill={box.color} fillOpacity={active ? 0.2 : 0.1} stroke={box.color} strokeWidth={active ? 2.5 : 1.5} vectorEffect="non-scaling-stroke" />
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {hoveredBox && pointer && !dragging && tool === "pan" && (
+        <div className="pointer-events-none absolute z-10 rounded-md bg-ink px-2 py-1 font-mono text-xs font-medium text-canvas shadow-lg"
+          style={{ left: pointer.x + 14, top: pointer.y + 14 }}>{hoveredBox.label}</div>
+      )}
+
+      {lensAt && drawingAt && natural && (
+        <div className={`pointer-events-none absolute z-10 overflow-hidden rounded-xl border-2 bg-white shadow-2xl ${lock ? "border-accent" : "border-ink/70"}`}
+          style={{
+            width: LENS, height: LENS, left: lensAt.x - LENS / 2, top: lensAt.y - LENS / 2,
+            backgroundImage: `url("${lensImage}")`, backgroundRepeat: "no-repeat",
+            backgroundSize: `${natural.w * view.s * lensZoom}px ${natural.h * view.s * lensZoom}px`,
+            backgroundPosition: `${LENS / 2 - drawingAt.x * natural.w * view.s * lensZoom}px ${LENS / 2 - drawingAt.y * natural.h * view.s * lensZoom}px`,
+          }}>
+          <span className="absolute right-2 bottom-2 rounded bg-ink/80 px-1.5 py-0.5 font-mono text-[11px] text-canvas">
+            {lensZoom}×{lock ? " · locked" : ""}
+          </span>
+        </div>
+      )}
+    </div>
+
+      <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-line bg-surface/95 p-1 shadow-lg backdrop-blur"
+        role="group" aria-label="Zoom">
+        <button className="tool-button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => zoomAt({ x: size.w / 2, y: size.h / 2 }, 1 / 1.4, true)}>−</button>
+        <button className="tool-button min-w-16 font-mono text-xs" title="Fit to screen (F)" aria-label={`Zoom ${zoomPercent} percent. Fit to screen`} onClick={() => fit()}>{zoomPercent}%</button>
+        <button className="tool-button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => zoomAt({ x: size.w / 2, y: size.h / 2 }, 1.4, true)}>+</button>
+        <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
+        <button className="tool-button px-2.5 text-xs font-medium" title="Fit to screen (F)" onClick={() => fit()}>Fit</button>
+      </div>
+      {children}
+    </div>
+  );
+}

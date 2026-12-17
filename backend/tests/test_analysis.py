@@ -29,7 +29,7 @@ def wait_until_done(drawing_id, run_id, timeout=10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         state = analysis.snapshot(drawing_id, run_id)
-        if state["status"] in {"completed", "partial"}:
+        if state["status"] in {"completed", "partial", "cancelled"}:
             return state
         time.sleep(0.02)
     raise AssertionError("Analysis did not finish in time.")
@@ -147,22 +147,63 @@ class AnalysisRunTests(unittest.TestCase):
         self.assertLessEqual(len(self.calls), int(analysis.os.getenv("CORTEKZ_ANALYSIS_WORKERS", "3")))
         self.assertIn("pending", [t["status"] for t in state["tiles"]])
 
-    def test_cancel_stops_new_requests_and_keeps_results(self):
+    def test_cancel_stops_immediately_and_ignores_requests_in_flight(self):
         release = Event()
+        first = Event()
         def slow(box, n):
+            if n > analysis_workers():
+                return found()
+            first.set() if n == analysis_workers() else None
             release.wait(5)
             return found()
         with self.fake(slow):
             run = self.start()
-            time.sleep(0.2)
+            self.assertTrue(first.wait(3))
+            started = time.monotonic()
             cancelled = analysis.cancel(self.drawing_id, uuid_of(run))
-            self.assertEqual(cancelled["status"], "stopping")
+            self.assertEqual(cancelled["status"], "cancelled")
+            # The run is over at once, without waiting for the blocked requests.
+            state = wait_until_cancelled(self.drawing_id, uuid_of(run))
+            self.assertLess(time.monotonic() - started, 1)
+            self.assertEqual(analysis.active, {})
             in_flight = len(self.calls)
             release.set()
-            state = wait_until_done(self.drawing_id, uuid_of(run))
-        self.assertEqual(state["status"], "partial")
+            time.sleep(0.3)
+            state = analysis.snapshot(self.drawing_id, uuid_of(run))
+        self.assertEqual(state["status"], "cancelled")
         self.assertEqual(len(self.calls), in_flight)
-        self.assertEqual(sum(t["status"] == "completed" for t in state["tiles"]), in_flight)
+        self.assertFalse(any(t["status"] == "completed" for t in state["tiles"]))
+
+    def test_pause_sends_no_new_requests_until_resumed(self):
+        gate = Event()
+        def gated(box, n):
+            gate.wait(5)
+            return found()
+        with self.fake(gated):
+            run = self.start()
+            time.sleep(0.2)
+            paused = analysis.pause(self.drawing_id, uuid_of(run))
+            self.assertEqual(paused["status"], "paused")
+            gate.set()  # let requests already sent finish
+            time.sleep(0.4)
+            sent_while_paused = len(self.calls)
+            time.sleep(0.4)
+            self.assertEqual(len(self.calls), sent_while_paused)
+            state = analysis.snapshot(self.drawing_id, uuid_of(run))
+            self.assertEqual(state["status"], "paused")
+            self.assertTrue(any(t["status"] == "completed" for t in state["tiles"]))
+            self.assertEqual(analysis.resume(self.drawing_id, uuid_of(run))["status"], "running")
+            final = wait_until_done(self.drawing_id, uuid_of(run))
+        self.assertEqual(final["status"], "completed")
+        self.assertGreater(len(self.calls), sent_while_paused)
+
+    def test_cancel_while_paused(self):
+        with self.fake(lambda box, n: (time.sleep(0.05), found())[1]):
+            run = self.start()
+            analysis.pause(self.drawing_id, uuid_of(run))
+            state = analysis.cancel(self.drawing_id, uuid_of(run))
+        self.assertEqual(state["status"], "cancelled")
+        self.assertEqual(analysis.active, {})
 
     def test_only_one_run_at_a_time(self):
         release = Event()
@@ -188,6 +229,19 @@ class AnalysisRunTests(unittest.TestCase):
                 state = wait_until_done(self.drawing_id, uuid_of(self.start()))
         self.assertEqual(self.calls, [])
         self.assertIn("budget", state["error"])
+
+
+def analysis_workers():
+    return int(analysis.os.getenv("CORTEKZ_ANALYSIS_WORKERS", "3"))
+
+
+def wait_until_cancelled(drawing_id, run_id, timeout=2):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not analysis.active:
+            return analysis.snapshot(drawing_id, run_id)
+        time.sleep(0.01)
+    raise AssertionError("Cancelled run is still active.")
 
 
 def uuid_of(state):

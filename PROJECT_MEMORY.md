@@ -15,6 +15,11 @@ Discussion notes, 17 December 2026. These are plans unless marked implemented.
 - Allow manual entries without coordinates and flag them as unlocated in the UI and workbook.
 - Provide an Excel export dialog with sheet and evidence options. Allow a choice of records, defaulting to all except rejected. Keep identifier and count information prominent.
 
+- No wasted side space and no unnecessary page scrolling: the workspace fills the viewport; only panels scroll internally.
+- Browser tab title reflects analysis state while the user is in another tab, e.g. `(42%) Analyzing`, `(1) Error`, `Analysis complete`.
+- Cancel analysis asks for confirmation in a dialog before stopping.
+- Do not commit or push. Build and test each phase, report what to check; the user tests, pushes and says when to continue.
+
 ## Manual corrections in priority order
 
 1. Case A. Add a missing location to an existing instrument by marking it on the drawing. Recompute occurrences without duplicating a unique tag.

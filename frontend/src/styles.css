@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
 @theme {
   --color-canvas: #fafafa;
   --color-ink: #171717;
@@ -7,6 +9,7 @@
   --color-line: #ebebeb;
   --color-accent: #0070f3;
   --color-surface: #ffffff;
+  --color-workspace: #f0f0f0;
   --color-action: #171717;
   --color-action-hover: #333333;
   --color-action-text: #ffffff;
@@ -20,6 +23,7 @@
   color-scheme: dark;
   --color-canvas: #141414;
   --color-surface: #1c1c1c;
+  --color-workspace: #0d0d0d;
   --color-ink: #ededed;
   --color-body: #b6b6b6;
   --color-line: #373737;
@@ -32,7 +36,8 @@
 }
 
 @layer base {
-  body { @apply bg-canvas text-ink antialiased; }
+  html, body, #root { height: 100%; }
+  body { @apply overflow-hidden bg-canvas text-ink antialiased; }
   button:not(:disabled), select { @apply cursor-pointer; }
   :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 }
@@ -41,18 +46,28 @@
   .panel { @apply min-w-0 rounded-xl border border-line bg-surface; }
   .control { @apply rounded-md border border-line bg-surface px-3 py-2 text-sm font-medium hover:bg-canvas; }
   .primary { @apply rounded-md bg-action px-4 py-2.5 text-sm font-medium text-action-text hover:bg-action-hover disabled:opacity-60; }
-  .zoom-control { @apply rounded-md px-2 py-1 text-sm font-medium hover:bg-canvas disabled:opacity-40; }
+  .tool-button { @apply inline-grid min-h-8 min-w-8 place-items-center rounded-md text-sm text-ink hover:bg-canvas disabled:opacity-40; }
+  .mini-button { @apply rounded px-2 py-1 text-xs font-medium whitespace-nowrap text-ink hover:bg-canvas disabled:opacity-40; }
+  .danger-button { @apply rounded-md bg-danger px-4 py-2.5 text-sm font-medium text-white hover:opacity-90; }
+  .pill { @apply inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap; }
+  .floating-panel { @apply rounded-xl border border-line bg-surface/95 shadow-[0_8px_30px_rgba(0,0,0,.12)] backdrop-blur; }
+  .dialog { @apply m-auto rounded-xl border border-line bg-surface text-ink shadow-2xl; }
 }
 
-.control, .primary, .zoom-control, .drop-area, .review-row {
+.control, .primary, .tool-button, .mini-button, .drop-area, .register-row {
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
 }
 
-.control:active:not(:disabled), .primary:active:not(:disabled), .zoom-control:active:not(:disabled) {
+.control:active:not(:disabled), .primary:active:not(:disabled), .tool-button:active:not(:disabled) {
   transform: scale(.98);
 }
 
-.region-marker { transition: left 160ms ease, top 160ms ease, width 160ms ease, height 160ms ease; }
+.dialog::backdrop { background: rgba(0, 0, 0, .35); backdrop-filter: blur(2px); }
+.dialog[open] { animation: feedback-in 160ms ease-out both; }
+.drawer-handle:hover span, .drawer-handle:focus-visible span { background: var(--color-accent); }
+.row-actions { opacity: .55; transition: opacity 120ms ease; }
+.register-row:hover .row-actions, .register-row:focus-within .row-actions { opacity: 1; }
+.canvas-box { transition: opacity 160ms ease; }
 .feedback-in, .toast { animation: feedback-in 180ms ease-out both; }
 .spinner {
   display: inline-block;
@@ -69,6 +84,9 @@
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .control, .primary, .zoom-control, .drop-area, .review-row, .region-marker { transition: none; }
-  .feedback-in, .toast, .spinner { animation: none; }
+  .control, .primary, .tool-button, .mini-button, .drop-area, .register-row, .canvas-box { transition: none; }
+  .feedback-in, .toast, .spinner, .dialog[open] { animation: none; }
 }
+
+/* Keep a revealed row clear of the sticky header and totals. */
+.register-row { scroll-margin-top: 2.5rem; scroll-margin-bottom: 2.75rem; }

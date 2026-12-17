@@ -35,6 +35,21 @@ def gateway_budget(settings):
         return {}
 
 
+class Control:
+    """Signals shared by the run's dispatcher and its request threads."""
+
+    def __init__(self):
+        self.stop = Event()      # stop sending requests (errors, limits, cancel)
+        self.cancelled = False   # cancel: finish now and ignore requests in flight
+        self.resume = Event()    # cleared while paused
+        self.resume.set()
+
+    def wait_while_paused(self):
+        while not self.resume.wait(0.1):
+            if self.stop.is_set():
+                return
+
+
 def start(drawing_id, folder: Path, pages: list, retry_id=None):
     try:
         settings = gateway_settings()
@@ -60,10 +75,10 @@ def start(drawing_id, folder: Path, pages: list, retry_id=None):
             "tiles": tiles, "elapsed_seconds": 0, "model": settings[2],
             "budget": {}, "attempts": 0, "error": None,
         }
-        stop = Event()
+        control = Control()
         runs[run_id] = state
-        active[run_id] = stop
-        Thread(target=process, args=(run_id, folder, settings, stop), daemon=True).start()
+        active[run_id] = control
+        Thread(target=process, args=(run_id, folder, settings, control), daemon=True).start()
         return deepcopy(state)
 
 
@@ -80,17 +95,45 @@ def snapshot(drawing_id, run_id):
 
 
 def cancel(drawing_id, run_id):
+    """Stop at once. Requests already sent are abandoned and their results ignored."""
     with lock:
         state = get_run(drawing_id, run_id)
-        if run_id in active:
-            active[run_id].set()
-            state["status"] = "stopping"
+        control = active.pop(run_id, None)
+        if control:
+            control.cancelled = True
+            control.stop.set()
+            control.resume.set()
+            state["status"] = "cancelled"
         return deepcopy(state)
 
 
-def process(run_id, folder, settings, stop):
+def pause(drawing_id, run_id):
+    """Send no new requests until resumed. Requests in flight still finish."""
+    with lock:
+        state = get_run(drawing_id, run_id)
+        control = active.get(run_id)
+        if control and state["status"] == "running":
+            control.resume.clear()
+            state["status"] = "paused"
+        return deepcopy(state)
+
+
+def resume(drawing_id, run_id):
+    with lock:
+        state = get_run(drawing_id, run_id)
+        control = active.get(run_id)
+        if control and state["status"] == "paused":
+            control.resume.set()
+            state["status"] = "running"
+        return deepcopy(state)
+
+
+def process(run_id, folder, settings, control):
     state = runs[run_id]
+    stop = control.stop
     started = monotonic()
+    pool = None
+    before = {}
     try:
         workers = max(1, min(8, int(os.getenv("CORTEKZ_ANALYSIS_WORKERS", "3"))))
         limit = max(1, int(os.getenv("CORTEKZ_ANALYSIS_MAX_REQUESTS", "400")))
@@ -102,6 +145,7 @@ def process(run_id, folder, settings, stop):
 
         def analyze(image, box):
             for attempt in range(ATTEMPTS):
+                control.wait_while_paused()
                 with lock:
                     if stop.is_set():
                         return {}
@@ -120,12 +164,14 @@ def process(run_id, folder, settings, stop):
                     if stop.wait(RETRY_DELAY * 2 ** attempt):
                         return {}
 
-        with open_drawing(folder / "drawing.pdf") as document, ThreadPoolExecutor(workers) as pool:
+        pool = ThreadPoolExecutor(workers)
+        with open_drawing(folder / "drawing.pdf") as document:
             pending = iter(tile for tile in state["tiles"] if tile["status"] == "pending")
             futures = {}
             exhausted = False
-            while futures or (not exhausted and not stop.is_set()):
-                while not exhausted and not stop.is_set() and len(futures) < workers:
+            while not control.cancelled and (futures or (not exhausted and not stop.is_set())):
+                while (not exhausted and not stop.is_set() and control.resume.is_set()
+                       and len(futures) < workers):
                     tile = next(pending, None)
                     if tile is None:
                         exhausted = True
@@ -139,27 +185,29 @@ def process(run_id, folder, settings, stop):
                         continue
                     future = pool.submit(analyze, pixmap.tobytes("png"), box)
                     futures[future] = tile
-                finished, _ = wait(futures, return_when=FIRST_COMPLETED)
+                # A short timeout keeps cancel and pause responsive.
+                finished, _ = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
                 for future in finished:
                     tile = futures.pop(future)
                     with lock:
+                        if control.cancelled:
+                            break
                         try:
                             result = future.result()
                             if result:
                                 tile.update(status="completed", result=result, error=None)
-                            if tile["status"] == "skipped":
-                                continue
                         except GatewayError as exc:
                             tile.update(status="failed", error=str(exc))
                             if exc.stop_run:
                                 state["error"] = str(exc)
                                 stop.set()
                         state["elapsed_seconds"] = round(monotonic() - started)
-        after = gateway_budget(settings)
-        with lock:
-            state["budget"] = after or before
-            if "spend" in before and "spend" in after:
-                state["gateway_spend_change"] = round(after["spend"] - before["spend"], 6)
+        if not control.cancelled:
+            after = gateway_budget(settings)
+            with lock:
+                state["budget"] = after or before
+                if "spend" in before and "spend" in after:
+                    state["gateway_spend_change"] = round(after["spend"] - before["spend"], 6)
     except GatewayError as exc:
         with lock:
             state["error"] = str(exc)
@@ -168,8 +216,11 @@ def process(run_id, folder, settings, stop):
         with lock:
             state["error"] = "Analysis ended unexpectedly. You can retry unfinished areas."
     finally:
+        if pool:
+            pool.shutdown(wait=False, cancel_futures=True)
         with lock:
-            complete = all(tile["status"] in {"completed", "skipped"} for tile in state["tiles"])
-            state["status"] = "completed" if complete else "partial"
+            if not control.cancelled:
+                complete = all(tile["status"] in {"completed", "skipped"} for tile in state["tiles"])
+                state["status"] = "completed" if complete else "partial"
             state["elapsed_seconds"] = round(monotonic() - started)
-            active.pop(run_id)
+            active.pop(run_id, None)

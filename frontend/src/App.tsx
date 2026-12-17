@@ -1,61 +1,133 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AnalysisPanel, analysisActive, type Analysis } from "./AnalysisPanel";
-import { DrawingViewport } from "./DrawingViewport";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AnalysisCard, ConfirmDialog, analysisActive, analysisProgress, failedTiles, type Analysis } from "./AnalysisPanel";
+import { Canvas, type CanvasBox, type FocusRequest, type Tool } from "./Canvas";
 import { Spinner, Toast, type Notice } from "./feedback";
-import { InstrumentReview } from "./InstrumentReview";
-import { mergeDetections, type Detection, type ReviewRow } from "./review";
+import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
+import { DRAWER_HEADER, ResultsDrawer, type Selection } from "./ResultsDrawer";
+import { mergeDetections, type Box, type Detection, type ReviewRow } from "./review";
 import { uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 
 type Theme = "light" | "dark";
+type Confirm = { kind: "stop" } | { kind: "reanalyze" } | { kind: "replace"; file: File };
+
+function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const value = localStorage.getItem(key);
+    if (value && (allowed as readonly string[]).includes(value)) return value as T;
+  } catch { /* storage unavailable */ }
+  return fallback;
+}
+
+function remember(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
 
 function initialTheme(): Theme {
-  const stored = localStorage.getItem("cortekz-theme");
-  if (stored === "light" || stored === "dark") return stored;
-  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const fallback = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return stored("cortekz-theme", ["light", "dark"] as const, fallback);
+}
+
+function Icon({ path, className = "size-4" }: { path: string; className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={path} />
+    </svg>
+  );
+}
+
+const icons = {
+  hand: "M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8a8 8 0 0 0 16 0v-3a2 2 0 0 0-4 0",
+  lens: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.35-4.35M11 8v6M8 11h6",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  eyeOff: "M3 3l18 18M10.6 10.6a3 3 0 0 0 4.2 4.2M9.9 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6",
+  pointer: "M4 4l7 17 2.5-7.5L21 11 4 4z",
+  upload: "M12 16V4M7 9l5-5 5 5M4 20h16",
+  download: "M12 4v12M7 11l5 5 5-5M4 20h16",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  sparkle: "M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3z",
+};
+
+function ToolButton({ active, label, shortcut, onClick, children }: {
+  active?: boolean; label: string; shortcut?: string; onClick: () => void; children: ReactNode;
+}) {
+  return (
+    <button className={`tool-button size-9 ${active ? "bg-accent/12 text-accent hover:bg-accent/15" : ""}`}
+      aria-pressed={active} aria-label={label} title={shortcut ? `${label} (${shortcut})` : label} onClick={onClick}>
+      {children}
+    </button>
+  );
 }
 
 export function App() {
   const input = useRef<HTMLInputElement>(null);
-  const marker = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const workspace = useRef<HTMLElement>(null);
+  const ingested = useRef(new Set<string>());
+  const cancelledRun = useRef<string>(undefined);
+  const [theme, setTheme] = useState(initialTheme);
   const [drawing, setDrawing] = useState<Drawing>();
   const [pageIndex, setPageIndex] = useState(0);
-  const [regionIndex, setRegionIndex] = useState<number>();
+  const [imageFailed, setImageFailed] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress>();
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<Notice>();
-  const [error, setError] = useState("");
-  const [failedImage, setFailedImage] = useState("");
-  const [theme, setTheme] = useState(initialTheme);
-  const [extracting, setExtracting] = useState("");
+  const [busy, setBusy] = useState("");
   const [run, setRun] = useState<Analysis>();
-  const ingested = useRef(new Set<string>());
-  const [selected, setSelected] = useState<string>();
+  const [cardHidden, setCardHidden] = useState(false);
   const [rows, setRows] = useState<ReviewRow[]>([]);
-  const [exporting, setExporting] = useState(false);
-  const busy = Boolean(uploadProgress);
-  const canUpload = !busy && !exporting && !extracting && !analysisActive(run);
-  const dismissNotice = useCallback(() => setNotice(undefined), []);
+  const [tool, setTool] = useState<Tool>("pan");
+  const [lensZoom, setLensZoom] = useState(3);
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [hover, setHover] = useState(true);
+  const [colorMode, setColorMode] = useState<ColorMode>(() => stored("cortekz-colors", ["type", "status"] as const, "type"));
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [legendOpen, setLegendOpen] = useState(true);
+  const [selection, setSelection] = useState<Selection>();
+  const [focusedId, setFocusedId] = useState<string>();
+  const [focus, setFocus] = useState<FocusRequest>();
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [workspaceHeight, setWorkspaceHeight] = useState(0);
+  const [drawerHeight, setDrawerHeight] = useState<number>();
+  const [confirm, setConfirm] = useState<Confirm>();
+
+  const uploading = Boolean(uploadProgress);
+  const runActive = analysisActive(run);
+  const canUpload = !uploading && !busy && !runActive;
   const page = drawing?.pages[pageIndex];
   const pageUrl = drawing && page ? `/api/drawings/${drawing.id}/pages/${page.number}` : "";
-  const region = regionIndex === undefined ? undefined : page?.regions[regionIndex];
-  const regionUrl = regionIndex === undefined ? "" : `${pageUrl}/regions/${regionIndex + 1}`;
-  const box = rows.find((row) => row.id === selected && row.page === page?.number)?.bbox;
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-
-  useEffect(() => {
-    if (selected) marker.current?.scrollIntoView({
-      block: "nearest",
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
-  }, [selected]);
-
   const analysisUrl = drawing ? `/api/drawings/${drawing.id}/analysis` : "";
-  const runActive = analysisActive(run);
-  const runId = run?.id;
+  const dismissNotice = useCallback(() => setNotice(undefined), []);
+  const maxDrawer = Math.max(DRAWER_HEADER, workspaceHeight - 96);
+  const drawer = Math.min(drawerHeight ?? Math.round(workspaceHeight * 0.36), maxDrawer);
 
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+
+  useLayoutEffect(() => {
+    const element = workspace.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => setWorkspaceHeight(entry.contentRect.height));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // Show analysis progress in the browser tab so it can be followed from another tab.
+  useEffect(() => {
+    let title = drawing ? `${drawing.name} · Cortekz` : "Cortekz · Drawing workspace";
+    if (run) {
+      const failures = failedTiles(run).length || (run.error ? 1 : 0);
+      const { percent } = analysisProgress(run);
+      if (run.status === "running") title = `(${percent}%) Analyzing · Cortekz`;
+      else if (run.status === "paused") title = `(${percent}%) Paused · Cortekz`;
+      else if (failures) title = `(${failures}) ${failures === 1 ? "Error" : "Errors"} · Cortekz`;
+      else if (run.status === "completed") title = "✓ Analysis complete · Cortekz";
+      else if (run.status === "cancelled") title = "Analysis stopped · Cortekz";
+    }
+    document.title = title;
+  }, [drawing, run]);
+
+  // Poll the running analysis and merge new detections as they arrive.
+  const runId = run?.id;
   useEffect(() => {
     if (!runActive || !runId) return;
     let disposed = false;
@@ -67,7 +139,7 @@ export function App() {
         const response = await fetch(`${analysisUrl}/${runId}`, { signal: controller.signal });
         if (!response.ok) throw new Error("Could not refresh analysis status.");
         const next: Analysis = await response.json();
-        if (disposed) return;
+        if (disposed || cancelledRun.current === next.id) return;
         const fresh = next.tiles.filter((tile) => {
           const key = `${tile.page}-${tile.region}`;
           if (!tile.result || ingested.current.has(key)) return false;
@@ -78,13 +150,19 @@ export function App() {
           setRows((current) => fresh.reduce((merged, tile) =>
             mergeDetections(merged, tile.result!.instruments, tile.page, tile.region, "live"), current));
         }
-        setRun((current) => current?.status === "stopping" && next.status === "running" ? current : next);
-        if (!analysisActive(next)) return;
+        setRun((current) => current?.status === "cancelled" ? current : next);
+        if (!analysisActive(next)) {
+          const failures = failedTiles(next).length;
+          setNotice(next.status === "completed"
+            ? { kind: "success", title: "Analysis complete", detail: "Review the detections in the register." }
+            : { kind: "error", title: "Analysis finished with problems", detail: next.error ?? `${failures} ${failures === 1 ? "area" : "areas"} failed. Retry them from the analysis panel.` });
+          return;
+        }
       } catch {
         if (disposed) return;
         setNotice({ kind: "error", title: "Analysis updates unavailable", detail: "Retrying the connection to the server." });
       }
-      timer = window.setTimeout(poll, 1500);
+      timer = window.setTimeout(poll, 1200);
     }
 
     void poll();
@@ -95,30 +173,73 @@ export function App() {
     };
   }, [analysisUrl, runActive, runId]);
 
-  async function changeAnalysis(action: "start" | "cancel", retry?: string) {
-    if (!drawing || extracting) return;
-    setExtracting("analysis");
-    setError("");
+  function showError(title: string, reason: unknown, fallback: string) {
+    setNotice({ kind: "error", title, detail: reason instanceof Error ? reason.message : fallback });
+  }
+
+  async function post(url: string) {
+    const response = await fetch(url, { method: "POST" });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body) throw new Error(typeof body?.detail === "string" ? body.detail : "The request failed. Try again.");
+    return body as Analysis;
+  }
+
+  async function startAnalysis(retry?: string) {
+    if (!drawing || busy) return;
+    setBusy("analysis");
     try {
-      const url = action === "cancel" ? `${analysisUrl}/${run?.id}/cancel`
-        : retry ? `${analysisUrl}?retry=${encodeURIComponent(retry)}` : analysisUrl;
-      const response = await fetch(url, { method: "POST" });
-      const body = await response.json();
-      if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Analysis request failed.");
-      if (action === "start" && !retry) ingested.current.clear();
-      // A completed response to cancel can race with polling. Let polling merge the final detections.
-      if (action === "start" || analysisActive(body)) setRun(body);
+      const body = await post(retry ? `${analysisUrl}?retry=${encodeURIComponent(retry)}` : analysisUrl);
+      if (!retry) {
+        // Replace unreviewed AI detections; keep anything the engineer approved, corrected or rejected.
+        ingested.current.clear();
+        setRows((current) => current.filter((row) => row.source !== "live" || row.status !== "pending" || row.tag !== row.original_tag));
+      }
+      cancelledRun.current = undefined;
+      setRun(body);
+      setCardHidden(false);
     } catch (reason) {
-      showError("Analysis request failed", reason, "Try again.");
+      showError("Analysis could not start", reason, "Try again.");
     } finally {
-      setExtracting("");
+      setBusy("");
+    }
+  }
+
+  // Pause and resume replies only change the status. Polling ingests results, so a run that
+  // finished in the meantime still delivers its last detections.
+  function adoptStatus(body: Analysis) {
+    if (!analysisActive(body)) return;
+    setRun((current) => current && current.id === body.id && analysisActive(current) ? { ...current, status: body.status } : current);
+  }
+
+  // Stopping pauses the run first, so nothing new is sent while the engineer decides.
+  async function requestStop() {
+    if (!run) return;
+    setConfirm({ kind: "stop" });
+    try {
+      adoptStatus(await post(`${analysisUrl}/${run.id}/pause`));
+    } catch { /* the run may have just finished */ }
+  }
+
+  async function resolveStop(stop: boolean) {
+    setConfirm(undefined);
+    if (!run) return;
+    try {
+      if (stop) {
+        cancelledRun.current = run.id;
+        const body = await post(`${analysisUrl}/${run.id}/cancel`);
+        setRun(body);
+        setNotice({ kind: "success", title: "Analysis stopped", detail: "Results found so far are kept." });
+      } else {
+        adoptStatus(await post(`${analysisUrl}/${run.id}/resume`));
+      }
+    } catch (reason) {
+      showError(stop ? "Could not stop the analysis" : "Could not resume the analysis", reason, "Try again.");
     }
   }
 
   async function loadDemo() {
-    if (!drawing || extracting) return;
-    setExtracting("demo");
-    setError("");
+    if (!drawing || busy) return;
+    setBusy("demo");
     try {
       const response = await fetch(`/api/drawings/${drawing.id}/demo`);
       if (!response.ok) throw new Error("The offline example could not be loaded. Try uploading the assessment PDF again.");
@@ -127,21 +248,17 @@ export function App() {
         (merged, [region, items]) => mergeDetections(merged, items, 1, Number(region), "demo"), current,
       ));
       setPageIndex(0);
-      setRegionIndex(11);
-      setSelected(undefined);
-      setFailedImage("");
-      setNotice({ kind: "success", title: "Offline example loaded", detail: "Check the example tags in Instrument review." });
+      setNotice({ kind: "success", title: "Offline example loaded", detail: "These tags were entered by hand for testing." });
     } catch (reason) {
-      showError("Example could not be loaded", reason, "Try loading the offline example again.");
+      showError("Example could not be loaded", reason, "Try again.");
     } finally {
-      setExtracting("");
+      setBusy("");
     }
   }
 
   async function exportWorkbook() {
-    if (!drawing || exporting) return;
-    setExporting(true);
-    setError("");
+    if (!drawing || busy) return;
+    setBusy("export");
     try {
       const response = await fetch(`/api/drawings/${drawing.id}/export`, {
         method: "POST",
@@ -165,36 +282,35 @@ export function App() {
     } catch (reason) {
       showError("Excel export failed", reason, "Check your connection and try again.");
     } finally {
-      setExporting(false);
+      setBusy("");
     }
   }
 
-  function showError(title: string, reason: unknown, fallback: string) {
-    const detail = reason instanceof Error ? reason.message : fallback;
-    setError(detail);
-    setNotice({ kind: "error", title, detail });
+  function chooseFile(file: File) {
+    if (input.current) input.current.value = "";
+    if (!canUpload) return;
+    if (rows.length) setConfirm({ kind: "replace", file });
+    else void upload(file);
   }
 
   async function upload(file: File) {
-    if (input.current) input.current.value = "";
-    if (!canUpload) return;
     const invalid = validateDrawing(file);
     if (invalid) {
       showError("File could not be uploaded", new Error(invalid), invalid);
       return;
     }
     setUploadProgress({ name: file.name, percent: null, preparing: false });
-    setError("");
     try {
       const uploaded = await uploadDrawing(file, setUploadProgress);
       setDrawing(uploaded);
       setPageIndex(0);
-      setRegionIndex(undefined);
-      setSelected(undefined);
+      setImageFailed(false);
       setRows([]);
       setRun(undefined);
       ingested.current.clear();
-      setFailedImage("");
+      clearSelection();
+      setExpanded(new Set());
+      setHidden(new Set());
       setNotice({ kind: "success", title: "Drawing ready", detail: `${uploaded.name} · ${uploaded.pages.length} ${uploaded.pages.length === 1 ? "sheet" : "sheets"}` });
     } catch (reason) {
       showError("Upload failed", reason, "Choose a drawing and try again.");
@@ -203,161 +319,359 @@ export function App() {
     }
   }
 
+  // Selection --------------------------------------------------------------
+
+  const selectedRows = useMemo(() => {
+    if (!selection) return [];
+    return rows.filter((row) => selection.kind === "group" ? tagPrefix(row.tag) === selection.key : normalizedTag(row.tag) === selection.key);
+  }, [rows, selection]);
+  const ordered = useMemo(() => groupRows(selectedRows).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences)), [selectedRows]);
+  const selectedIds = useMemo(() => new Set(selectedRows.map((row) => row.id)), [selectedRows]);
+
+  function clearSelection() {
+    setSelection(undefined);
+    setFocusedId(undefined);
+  }
+
+  function focusOn(items: ReviewRow[]) {
+    if (!drawing || !items.length) return;
+    const onPage = items.filter((row) => row.page === page?.number);
+    const target = onPage.length ? onPage : items.filter((row) => row.page === items[0].page);
+    if (!onPage.length) setPageIndex(drawing.pages.findIndex((item) => item.number === items[0].page));
+    setFocus({ boxes: target.map((row) => row.bbox), key: Date.now() });
+  }
+
+  function expand(...keys: string[]) {
+    setExpanded((current) => new Set([...current, ...keys]));
+  }
+
+  function selectGroup(group: PrefixGroup) {
+    const same = selection?.kind === "group" && selection.key === group.key;
+    if (same) { clearSelection(); return; }
+    setSelection({ kind: "group", key: group.key });
+    setFocusedId(undefined);
+    expand(`group:${group.key}`);
+    focusOn(group.tags.flatMap((tag) => tag.occurrences));
+  }
+
+  function selectTag(tag: TagGroup) {
+    const same = selection?.kind === "tag" && selection.key === tag.key && !focusedId;
+    if (same) { clearSelection(); return; }
+    setSelection({ kind: "tag", key: tag.key });
+    setFocusedId(undefined);
+    focusOn(tag.occurrences);
+  }
+
+  // Selecting from the table (or stepping) moves the view; clicking a symbol on
+  // the drawing only selects it, so the engineer keeps their place.
+  function selectOccurrence(row: ReviewRow, move = true) {
+    const key = normalizedTag(row.tag);
+    setSelection({ kind: "tag", key });
+    setFocusedId(row.id);
+    expand(`group:${tagPrefix(row.tag)}`, `tag:${key}`);
+    if (move) focusOn([row]);
+  }
+
+  function step(delta: number) {
+    if (!ordered.length) return;
+    const index = ordered.findIndex((row) => row.id === focusedId);
+    const next = ordered[(index + delta + ordered.length) % ordered.length];
+    selectOccurrence(next);
+  }
+
+  // Keyboard shortcuts.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        search.current?.focus();
+        search.current?.select();
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      const key = event.key.toLowerCase();
+      if (key === "m") setTool((current) => current === "magnify" ? "pan" : "magnify");
+      else if (key === "v") setTool("pan");
+      else if (key === "h") setShowBoxes((current) => !current);
+      else if (key === "escape") { if (tool === "magnify") setTool("pan"); else clearSelection(); }
+      else if (key === "arrowright" && ordered.length > 1) step(1);
+      else if (key === "arrowleft" && ordered.length > 1) step(-1);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Canvas content -----------------------------------------------------------
+
+  const pageRows = rows.filter((row) => row.page === page?.number);
+  const categories = categoryList(colorMode);
+  const counts = new Map<string, number>();
+  for (const row of pageRows) {
+    if (colorMode === "type" && row.status === "rejected") continue;
+    const key = categoryOf(row, colorMode).key;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const boxes: CanvasBox[] = pageRows
+    .filter((row) => selectedIds.has(row.id) || ((colorMode === "status" || row.status !== "rejected") && !hidden.has(categoryOf(row, colorMode).key)))
+    .map((row) => ({
+      id: row.id, bbox: row.bbox, label: row.tag,
+      color: categoryOf(row, colorMode).color,
+      state: selectedIds.has(row.id) ? "selected" : selection ? "dim" : "normal",
+    }));
+  const failed: Box[] = failedTiles(run).filter((tile) => tile.page === page?.number).map((tile) => tile.bbox);
+  const detections = rows.filter((row) => row.source === "live").length;
+  const focusedIndex = ordered.findIndex((row) => row.id === focusedId);
+
+  const analyzeLabel = runActive ? "Analyzing…" : run || rows.some((row) => row.source === "live") ? "Analyze again" : "Analyze drawing";
+
   return (
-    <>
-      <header className="border-b border-line bg-surface">
-        <div className="mx-auto flex h-14 max-w-[1500px] items-center gap-3 px-5 sm:px-8">
-          <span className="grid size-7 place-items-center rounded-md bg-action text-xs font-semibold text-action-text" aria-hidden="true">C</span>
-          <span className="font-semibold tracking-tight">Cortekz</span>
+    <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-ink"
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = canUpload ? "copy" : "none";
+        if (canUpload) setDragging(true);
+      }}
+      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragging(false);
+        if (!canUpload) return;
+        if (event.dataTransfer.files.length !== 1) {
+          showError("Choose one drawing", undefined, "Drop one PDF, PNG, or JPEG at a time.");
+          return;
+        }
+        chooseFile(event.dataTransfer.files[0]);
+      }}>
+      <input ref={input} hidden type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={(event) => {
+        const file = event.target.files?.[0];
+        if (file) chooseFile(file);
+      }} />
+
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
+        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-action text-xs font-semibold text-action-text" aria-hidden="true">C</span>
+        <span className="hidden font-semibold tracking-tight sm:inline">Cortekz</span>
+        {drawing && <>
           <span className="text-body" aria-hidden="true">/</span>
-          <span className="text-sm text-body">Drawings</span>
-          <button className="control ml-auto" aria-label="Dark mode" aria-pressed={theme === "dark"} onClick={() => {
-            const next = theme === "light" ? "dark" : "light";
-            setTheme(next);
-            localStorage.setItem("cortekz-theme", next);
-          }}>
-            {theme === "light" ? "Dark mode" : "Light mode"}
+          <span className="min-w-0 truncate text-sm font-medium" title={drawing.name}>{drawing.name}</span>
+          {drawing.pages.length > 1 && (
+            <select className="control h-8 py-0 text-xs" aria-label="Sheet" value={pageIndex} onChange={(event) => {
+              setPageIndex(Number(event.target.value));
+              setImageFailed(false);
+            }}>
+              {drawing.pages.map((item, index) => <option key={item.number} value={index}>Sheet {item.number} of {drawing.pages.length}</option>)}
+            </select>
+          )}
+          {run && cardHidden && (
+            <button className="pill ml-1 bg-canvas text-body hover:text-ink" onClick={() => setCardHidden(false)}>
+              {runActive ? `${analysisProgress(run).percent}% analyzed` : run.status === "completed" ? "Analysis complete" : "Analysis needs attention"}
+            </button>
+          )}
+        </>}
+        <div className="ml-auto flex items-center gap-1.5">
+          {drawing && <>
+            <button className="control inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={!canUpload} onClick={() => input.current?.click()}>
+              <Icon path={icons.upload} className="size-3.5" />{uploading ? "Preparing…" : "Upload"}
+            </button>
+            <button className="control inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={!rows.some((row) => row.status !== "rejected") || Boolean(busy) || runActive}
+              onClick={() => void exportWorkbook()}>
+              {busy === "export" ? <Spinner /> : <Icon path={icons.download} className="size-3.5" />}Export Excel
+            </button>
+            <button className="primary inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={Boolean(busy) || runActive || uploading}
+              onClick={() => run || rows.some((row) => row.source === "live") ? setConfirm({ kind: "reanalyze" }) : void startAnalysis()}>
+              {busy === "analysis" || runActive ? <Spinner /> : <Icon path={icons.sparkle} className="size-3.5" />}{analyzeLabel}
+            </button>
+          </>}
+          <button className="tool-button size-8" aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"} title="Toggle theme"
+            onClick={() => {
+              const next = theme === "light" ? "dark" : "light";
+              setTheme(next);
+              remember("cortekz-theme", next);
+            }}>
+            <Icon path={theme === "light" ? icons.moon : icons.sun} />
           </button>
         </div>
       </header>
-      <main className="mx-auto max-w-[1500px] px-5 py-8 sm:px-8">
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-[32px] leading-tight font-semibold tracking-[-0.04em]">Drawing workspace</h1>
-            <p className="mt-2 text-sm text-body">Analyze a P&ID and review instruments against the source drawing.</p>
+
+      <main ref={workspace} className="flex min-h-0 flex-1 flex-col">
+        {drawing && page ? <>
+          <div className="relative min-h-0 flex-1 bg-workspace">
+            {imageFailed ? (
+              <p role="alert" className="grid h-full place-items-center text-sm text-body">The sheet could not be loaded. Try uploading the drawing again.</p>
+            ) : (
+              <Canvas key={pageUrl} src={`${pageUrl}/preview`} detailSrc={`${pageUrl}/detail`} boxes={boxes} failed={failed}
+                showBoxes={showBoxes} hover={hover} tool={tool} lensZoom={lensZoom} focus={focus}
+                onBoxClick={(id) => { const row = rows.find((item) => item.id === id); if (row) selectOccurrence(row, false); }}
+                onBackgroundClick={clearSelection} onError={() => setImageFailed(true)}>
+
+                <div className="floating-panel absolute top-3 left-3 z-10 flex flex-col gap-0.5 p-1" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+                  <ToolButton active={tool === "pan"} label="Select and pan" shortcut="V" onClick={() => setTool("pan")}><Icon path={icons.hand} /></ToolButton>
+                  <ToolButton active={tool === "magnify"} label="Magnifier" shortcut="M" onClick={() => setTool(tool === "magnify" ? "pan" : "magnify")}><Icon path={icons.lens} /></ToolButton>
+                  {tool === "magnify" && (
+                    <div className="flex flex-col gap-0.5 border-t border-line pt-0.5" role="group" aria-label="Magnification">
+                      {[2, 3, 5].map((value) => (
+                        <button key={value} className={`tool-button size-9 font-mono text-xs ${lensZoom === value ? "text-accent" : ""}`} aria-pressed={lensZoom === value}
+                          onClick={() => setLensZoom(value)}>{value}×</button>
+                      ))}
+                    </div>
+                  )}
+                  <span className="my-0.5 h-px bg-line" aria-hidden="true" />
+                  <ToolButton active={showBoxes} label={showBoxes ? "Hide all highlights" : "Show all highlights"} shortcut="H" onClick={() => setShowBoxes(!showBoxes)}>
+                    <Icon path={showBoxes ? icons.eye : icons.eyeOff} />
+                  </ToolButton>
+                  <ToolButton active={hover} label={hover ? "Turn off hover highlight" : "Turn on hover highlight"} onClick={() => setHover(!hover)}><Icon path={icons.pointer} /></ToolButton>
+                </div>
+
+                {pageRows.length > 0 && (
+                  <div className="floating-panel absolute bottom-4 left-3 z-10 w-56 p-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex rounded-md bg-canvas p-0.5" role="group" aria-label="Color highlights by">
+                        {(["type", "status"] as const).map((mode) => (
+                          <button key={mode} className={`rounded px-2 py-1 font-medium ${colorMode === mode ? "bg-surface shadow-sm" : "text-body"}`} aria-pressed={colorMode === mode}
+                            onClick={() => { setColorMode(mode); setHidden(new Set()); remember("cortekz-colors", mode); }}>
+                            {mode === "type" ? "Type" : "Status"}
+                          </button>
+                        ))}
+                      </div>
+                      <button className="tool-button size-6 text-xs" aria-expanded={legendOpen} aria-label={legendOpen ? "Hide legend" : "Show legend"} onClick={() => setLegendOpen(!legendOpen)}>
+                        {legendOpen ? "▾" : "▴"}
+                      </button>
+                    </div>
+                    {legendOpen && <>
+                      <ul className="mt-2 space-y-0.5" aria-label="Show categories">
+                        {categories.filter((category) => counts.has(category.key)).map((category) => {
+                          const visible = !hidden.has(category.key);
+                          return (
+                            <li key={category.key}>
+                              <button className={`flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-canvas ${visible ? "" : "text-body opacity-60"}`} aria-pressed={visible}
+                                onClick={() => setHidden((current) => {
+                                  const next = new Set(current);
+                                  if (visible) next.add(category.key); else next.delete(category.key);
+                                  return next;
+                                })}>
+                                <span className="size-2.5 shrink-0 rounded-sm border" style={{ background: visible ? category.color : "transparent", borderColor: category.color }} aria-hidden="true" />
+                                <span className="flex-1">{category.label}</span>
+                                <span className="font-mono text-body">{counts.get(category.key)}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <div className="mt-1.5 flex gap-1 border-t border-line pt-1.5">
+                        <button className="mini-button flex-1" onClick={() => setHidden(new Set())}>Show all</button>
+                        <button className="mini-button flex-1" onClick={() => setHidden(new Set(categories.map((category) => category.key)))}>Hide all</button>
+                      </div>
+                    </>}
+                  </div>
+                )}
+
+                {selection && ordered.length > 0 && (
+                  <div className="floating-panel feedback-in absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 p-1 text-xs">
+                    <span className="px-2 font-mono font-semibold">{selection.kind === "group" ? `${selection.key} · all` : ordered[0].tag}</span>
+                    {ordered.length > 1 && <>
+                      <button className="tool-button size-7" aria-label="Previous location" title="Previous location (←)" onClick={() => step(-1)}>‹</button>
+                      <span className="min-w-24 text-center text-body">{focusedIndex >= 0 ? `Location ${focusedIndex + 1} of ${ordered.length}` : `${ordered.length} locations`}</span>
+                      <button className="tool-button size-7" aria-label="Next location" title="Next location (→)" onClick={() => step(1)}>›</button>
+                    </>}
+                    <button className="tool-button size-7" aria-label="Show all locations" title="Fit all locations" onClick={() => { setFocusedId(undefined); focusOn(ordered); }}>⤢</button>
+                    <button className="tool-button size-7" aria-label="Clear selection" title="Clear selection (Esc)" onClick={clearSelection}>×</button>
+                  </div>
+                )}
+
+                {run && !cardHidden && (
+                  <div className="absolute top-3 right-3 z-10">
+                    <AnalysisCard run={run} found={detections} disabled={Boolean(busy)}
+                      onStop={() => void requestStop()}
+                      onRetry={() => void startAnalysis(run.id)}
+                      onShowFailed={() => {
+                        const tiles = failedTiles(run);
+                        if (!tiles.length) return;
+                        if (tiles[0].page !== page.number) setPageIndex(drawing.pages.findIndex((item) => item.number === tiles[0].page));
+                        setFocus({ boxes: tiles.filter((tile) => tile.page === tiles[0].page).map((tile) => tile.bbox), key: Date.now() });
+                      }}
+                      onDismiss={() => setCardHidden(true)} />
+                  </div>
+                )}
+              </Canvas>
+            )}
           </div>
-          <input ref={input} hidden type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void upload(file);
-          }} />
-          {drawing && <button className="primary inline-flex items-center gap-2" disabled={!canUpload} onClick={() => input.current?.click()}>
-            {busy && <Spinner />}{busy ? "Preparing drawing…" : "Upload another"}
-          </button>}
-        </div>
-        {error && <div className="feedback-in mb-4 flex items-start justify-between gap-3 rounded-lg border border-danger/25 bg-danger/5 px-4 py-3 text-sm text-danger">
-          <p>{error}</p>
-          <button type="button" className="shrink-0 underline" onClick={() => setError("")}>Dismiss error</button>
-        </div>}
-        {uploadProgress && (
-          <div className="feedback-in panel mb-4 flex items-center gap-4 px-4 py-3" aria-busy="true">
-            <span className="grid size-8 shrink-0 place-items-center rounded-md bg-accent/10 text-accent"><Spinner /></span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{uploadProgress.name}</p>
-              <p className="mt-1 text-xs text-body" role="status">{uploadProgress.preparing ? "Preparing sheets…" : "Uploading drawing…"}</p>
-              <progress className="upload-progress mt-2" aria-label={uploadProgress.preparing ? "Preparing drawing" : "Uploading drawing"} max={100} value={uploadProgress.percent ?? undefined} />
+
+          <ResultsDrawer rows={rows} selection={selection} focusedId={focusedId} expanded={expanded}
+            onToggle={(key) => setExpanded((current) => {
+              const next = new Set(current);
+              if (next.has(key)) next.delete(key); else next.add(key);
+              return next;
+            })}
+            onExpandAll={(keys) => setExpanded(new Set(keys ?? []))}
+            height={drawer} maxHeight={maxDrawer} searchRef={search}
+            onResize={(height) => { setDrawerHeight(height); }}
+            onSelectGroup={selectGroup} onSelectTag={selectTag}
+            onSelectOccurrence={(_, row) => selectOccurrence(row)}
+            onUpdate={(ids, update) => {
+              const set = new Set(ids);
+              setRows((current) => current.map((row) => set.has(row.id) ? { ...row, ...update } : row));
+              if (update.tag) setSelection({ kind: "tag", key: normalizedTag(update.tag) });
+              const many = ids.length > 1 ? ` · ${ids.length} locations` : "";
+              setNotice({ kind: "success", title: update.tag ? `Saved as ${update.tag}${many}` : update.status === "rejected" ? `Rejected${many}` : update.status === "approved" ? `Approved${many}` : `Restored${many}` });
+            }}
+            empty={
+              <div className="flex flex-wrap items-center gap-3 p-6 text-sm text-body">
+                <p>{runActive ? "Detections appear here as each area finishes." : "Click Analyze drawing to detect instruments on every sheet."}</p>
+                {drawing.demo_available && !rows.length && !runActive && (
+                  <button className="control text-xs" disabled={Boolean(busy)} onClick={() => void loadDemo()}>{busy === "demo" ? "Loading…" : "Load offline example"}</button>
+                )}
+              </div>
+            } />
+        </> : (
+          <div className="grid flex-1 place-items-center p-6">
+            <div className={`drop-area grid w-full max-w-xl place-items-center rounded-2xl border border-dashed px-6 py-14 text-center ${dragging ? "border-accent bg-accent/8" : "border-line bg-surface"}`}>
+              <span className="mb-4 grid size-12 place-items-center rounded-xl border border-line bg-canvas text-body" aria-hidden="true"><Icon path={icons.upload} className="size-5" /></span>
+              <h1 className="text-xl font-semibold tracking-tight">{uploading ? "Getting your drawing ready" : dragging ? "Drop to upload" : "Open a P&ID drawing"}</h1>
+              <p className="mt-1 text-sm text-body">Drop a PDF, PNG or JPEG up to 20 MB anywhere on this page.</p>
+              <button className="primary mt-5" disabled={!canUpload} onClick={() => input.current?.click()}>Choose file</button>
             </div>
-            {uploadProgress.percent !== null && <span className="text-xs font-mono text-body">{uploadProgress.percent}%</span>}
           </div>
         )}
-        {drawing && <AnalysisPanel run={run} disabled={busy || Boolean(extracting)}
-          onStart={(retry) => void changeAnalysis("start", retry)}
-          onCancel={() => void changeAnalysis("cancel")}
-          onLocate={(tile) => {
-            setPageIndex(drawing.pages.findIndex((item) => item.number === tile.page));
-            setRegionIndex(tile.region - 1);
-            setSelected(undefined);
-            setFailedImage("");
-          }}
-        />}
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <section className="panel">
-            <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-              <h2 className="min-w-0 truncate text-sm font-medium">{drawing?.name ?? "Sheet preview"}</h2>
-              {drawing && drawing.pages.length > 1 && (
-                <select className="control" aria-label="Sheet" value={pageIndex} onChange={(event) => {
-                  setPageIndex(Number(event.target.value));
-                  setRegionIndex(undefined);
-                  setSelected(undefined);
-                  setFailedImage("");
-                }}>
-                  {drawing.pages.map((page, index) => <option key={page.number} value={index}>Sheet {page.number}</option>)}
-                </select>
-              )}
-            </div>
-            <div className="bg-canvas p-4 sm:p-6">
-              {page && failedImage === pageUrl ? (
-                <p role="alert" className="py-16 text-center text-sm text-body">The sheet preview could not be loaded.</p>
-              ) : page ? (
-                <DrawingViewport key={pageUrl} src={`${pageUrl}/preview`} alt={`Drawing sheet ${page.number}`} label="sheet" onError={() => setFailedImage(pageUrl)}>
-                  {region && <div className="region-marker pointer-events-none absolute border-2 border-accent bg-accent/10" style={{
-                    left: `${region[0] * 100}%`, top: `${region[1] * 100}%`,
-                    width: `${(region[2] - region[0]) * 100}%`, height: `${(region[3] - region[1]) * 100}%`,
-                  }} />}
-                  {run?.tiles.filter((tile) => tile.status === "failed" && tile.page === page.number).map((tile) => (
-                    <div key={tile.region} aria-hidden="true" className="pointer-events-none absolute border-2 border-red-600 bg-red-500/10" style={{
-                      left: `${tile.bbox[0] * 100}%`, top: `${tile.bbox[1] * 100}%`,
-                      width: `${(tile.bbox[2] - tile.bbox[0]) * 100}%`, height: `${(tile.bbox[3] - tile.bbox[1]) * 100}%`,
-                    }} />
-                  ))}
-                  {box && <div ref={marker} className="pointer-events-none absolute border-2 border-amber-700 bg-amber-400/35" style={{
-                    left: `${box[0] * 100}%`, top: `${box[1] * 100}%`,
-                    width: `${(box[2] - box[0]) * 100}%`, height: `${(box[3] - box[1]) * 100}%`,
-                  }} />}
-                </DrawingViewport>
-              ) : (
-                <div className={`drop-area grid min-h-80 place-items-center rounded-lg border border-dashed p-6 text-center ${dragging ? "border-accent bg-accent/10" : "border-line bg-surface"}`}
-                  onDragOver={(event) => {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = canUpload ? "copy" : "none";
-                    if (canUpload) setDragging(true);
-                  }}
-                  onDragLeave={(event) => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    setDragging(false);
-                    if (!canUpload) return;
-                    if (event.dataTransfer.files.length !== 1) {
-                      showError("Choose one drawing", undefined, "Drop one PDF, PNG, or JPEG at a time.");
-                      return;
-                    }
-                    void upload(event.dataTransfer.files[0]);
-                  }}>
-                  <div className="flex flex-col items-center">
-                    <span className="mb-4 grid size-11 place-items-center rounded-lg border border-line bg-canvas text-2xl text-body" aria-hidden="true">↑</span>
-                    <p className="text-lg font-semibold tracking-tight">{busy ? "Getting your drawing ready" : dragging ? "Drop to upload" : "Drop a drawing here"}</p>
-                    <p className="mt-1 text-sm text-body">PDF, PNG or JPEG up to 20 MB.</p>
-                    <button className="primary mt-5" disabled={!canUpload} onClick={() => input.current?.click()}>Choose file</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
-          <aside className="panel">
-            <h2 className="border-b border-line px-4 py-4 text-sm font-medium">Source detail</h2>
-            <div className="space-y-4 p-4">
-              {drawing?.demo_available && !rows.some((row) => row.source === "demo") && (
-                <button className="control w-full" disabled={Boolean(extracting) || busy || runActive} onClick={() => void loadDemo()}>
-                  {extracting === "demo" ? "Loading…" : "Load offline example"}
-                </button>
-              )}
-              {page ? (
-                <>
-                  {region && (failedImage === regionUrl
-                    ? <p role="alert" className="text-sm text-body">The region could not be loaded.</p>
-                    : <DrawingViewport key={regionUrl} src={regionUrl} alt={`Detail of region ${regionIndex! + 1}`} label="crop" onError={() => setFailedImage(regionUrl)} />)}
-                  {!region && <p className="text-sm text-body">Select an instrument or failed area to inspect its source.</p>}
-                </>
-              ) : <p className="text-sm text-body">Upload a drawing to inspect its source.</p>}
-            </div>
-          </aside>
-        </div>
-        {drawing && <InstrumentReview key={drawing.id} rows={rows} selected={selected} exporting={exporting}
-          onExport={() => void exportWorkbook()}
-          onSelect={(row) => {
-            setPageIndex(drawing.pages.findIndex((item) => item.number === row.page));
-            setRegionIndex(row.regions[0] - 1);
-            setSelected(row.id);
-            setFailedImage("");
-          }}
-          onUpdate={(id, update) => {
-            setRows((current) => current.map((row) => row.id === id ? { ...row, ...update } : row));
-            setNotice({ kind: "success", title: update.tag ? "Correction saved" : update.status === "rejected" ? "Instrument rejected" : update.status === "approved" ? "Instrument approved" : "Instrument restored" });
-          }}
-        />}
       </main>
-      <Toast notice={notice} onDismiss={dismissNotice} />
-    </>
+
+      {dragging && drawing && (
+        <div className="pointer-events-none fixed inset-0 z-30 grid place-items-center bg-accent/10 backdrop-blur-[1px]">
+          <p className="floating-panel px-5 py-3 text-sm font-medium">Drop to open a new drawing</p>
+        </div>
+      )}
+
+      {uploadProgress && (
+        <div className="floating-panel feedback-in fixed top-16 left-1/2 z-30 flex w-[min(92vw,380px)] -translate-x-1/2 items-center gap-3 px-4 py-3" aria-busy="true">
+          <span className="grid size-8 shrink-0 place-items-center rounded-md bg-accent/10 text-accent"><Spinner /></span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium">{uploadProgress.name}</p>
+            <p className="mt-0.5 text-xs text-body" role="status">{uploadProgress.preparing ? "Preparing sheets…" : "Uploading drawing…"}</p>
+            <progress className="upload-progress mt-2" aria-label="Upload progress" max={100} value={uploadProgress.percent ?? undefined} />
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog open={confirm?.kind === "stop"} title="Stop the analysis?" confirm="Stop analysis" cancel="Keep analyzing" danger
+        onConfirm={() => void resolveStop(true)} onCancel={() => void resolveStop(false)}>
+        <p>The analysis is paused while you decide.</p>
+        <p>Stopping ends it now. Detections found so far are kept, and you can retry the remaining areas later.</p>
+      </ConfirmDialog>
+      <ConfirmDialog open={confirm?.kind === "reanalyze"} title="Analyze the drawing again?" confirm="Analyze again" cancel="Cancel"
+        onConfirm={() => { setConfirm(undefined); void startAnalysis(); }} onCancel={() => setConfirm(undefined)}>
+        <p>Every area is sent to Claude again, which uses API credits.</p>
+        <p>Unreviewed AI detections are replaced. Rows you approved, corrected or rejected are kept.</p>
+      </ConfirmDialog>
+      <ConfirmDialog open={confirm?.kind === "replace"} title="Open a different drawing?" confirm="Open drawing" cancel="Cancel" danger
+        onConfirm={() => { const file = confirm?.kind === "replace" ? confirm.file : undefined; setConfirm(undefined); if (file) void upload(file); }}
+        onCancel={() => setConfirm(undefined)}>
+        <p>The current review is not saved yet. Export it to Excel first if you need it.</p>
+      </ConfirmDialog>
+
+      <Toast notice={notice} onDismiss={dismissNotice} bottom={drawing ? drawer + 16 : undefined} />
+    </div>
   );
 }

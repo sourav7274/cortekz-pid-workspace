@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from .drawings import (
-    MAX_PAGES, InvalidDrawing, describe_page, normalize_image, open_drawing, render,
+    MAX_PAGES, InvalidDrawing, describe_page, normalize_image, open_drawing, render, render_detail,
 )
 from . import analysis
 from .extraction import GatewayError, extract_instruments, gateway_settings
@@ -73,6 +73,16 @@ def preview(drawing_id: UUID, number: int):
     return drawing_image(drawing_id, number)
 
 
+@app.get("/api/drawings/{drawing_id}/pages/{number}/detail")
+def detail(drawing_id: UUID, number: int):
+    folder, _ = drawing_region(drawing_id, number, None)
+    cached = folder / f"page-{number}-detail.png"
+    if not cached.is_file():
+        with open_drawing(folder / "drawing.pdf") as document:
+            cached.write_bytes(render_detail(document[number - 1]))
+    return Response(cached.read_bytes(), media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
 @app.get("/api/drawings/{drawing_id}/pages/{number}/regions/{region_number}")
 def crop(drawing_id: UUID, number: int, region_number: int):
     return drawing_image(drawing_id, number, region_number)
@@ -112,6 +122,16 @@ def analysis_status(drawing_id: UUID, run_id: UUID):
 @app.post("/api/drawings/{drawing_id}/analysis/{run_id}/cancel")
 def cancel_analysis(drawing_id: UUID, run_id: UUID):
     return analysis.cancel(drawing_id, run_id)
+
+
+@app.post("/api/drawings/{drawing_id}/analysis/{run_id}/pause")
+def pause_analysis(drawing_id: UUID, run_id: UUID):
+    return analysis.pause(drawing_id, run_id)
+
+
+@app.post("/api/drawings/{drawing_id}/analysis/{run_id}/resume")
+def resume_analysis(drawing_id: UUID, run_id: UUID):
+    return analysis.resume(drawing_id, run_id)
 
 
 @app.get("/api/drawings/{drawing_id}/demo")
