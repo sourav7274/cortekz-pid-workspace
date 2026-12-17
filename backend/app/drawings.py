@@ -73,6 +73,22 @@ def render_detail(page: pymupdf.Page) -> bytes:
     return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale)).tobytes("png")
 
 
+VIEW_MAX = 4096
+
+
+def render_view(page: pymupdf.Page, box: tuple[float, float, float, float], width: int) -> bytes:
+    """Just the visible part of the sheet, rendered from the PDF at screen resolution."""
+    left, top, right, bottom = box
+    bounds = page.rect
+    clip = pymupdf.Rect(
+        left * bounds.width, top * bounds.height, right * bounds.width, bottom * bounds.height,
+    )
+    scale = width / clip.width
+    if clip.height * scale > VIEW_MAX:
+        scale = VIEW_MAX / clip.height
+    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip).tobytes("png")
+
+
 def render(page: pymupdf.Page, region: list[float] | None = None) -> bytes:
     return render_pixmap(page, region).tobytes("png")
 

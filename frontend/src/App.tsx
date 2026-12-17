@@ -3,7 +3,7 @@ import { AnalysisCard, ConfirmDialog, analysisActive, analysisProgress, failedTi
 import { Canvas, type CanvasBox, type FocusRequest, type Tool } from "./Canvas";
 import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
-import { DRAWER_HEADER, ResultsDrawer, type Selection } from "./ResultsDrawer";
+import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection } from "./ResultsDrawer";
 import { mergeDetections, type Box, type Detection, type ReviewRow } from "./review";
 import { uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 
@@ -45,6 +45,8 @@ const icons = {
   download: "M12 4v12M7 11l5 5 5-5M4 20h16",
   sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  panelBottom: "M4 4h16v16H4zM4 15h16",
+  panelSide: "M4 4h16v16H4zM15 4v16",
   sparkle: "M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3z",
 };
 
@@ -87,8 +89,10 @@ export function App() {
   const [focusedId, setFocusedId] = useState<string>();
   const [focus, setFocus] = useState<FocusRequest>();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [workspaceHeight, setWorkspaceHeight] = useState(0);
+  const [workspaceSize, setWorkspaceSize] = useState({ w: 0, h: 0 });
   const [drawerHeight, setDrawerHeight] = useState<number>();
+  const [drawerWidth, setDrawerWidth] = useState<number>();
+  const [layout, setLayout] = useState<Layout>(() => stored("cortekz-layout", ["bottom", "side"] as const, "bottom"));
   const [confirm, setConfirm] = useState<Confirm>();
 
   const uploading = Boolean(uploadProgress);
@@ -98,15 +102,23 @@ export function App() {
   const pageUrl = drawing && page ? `/api/drawings/${drawing.id}/pages/${page.number}` : "";
   const analysisUrl = drawing ? `/api/drawings/${drawing.id}/analysis` : "";
   const dismissNotice = useCallback(() => setNotice(undefined), []);
-  const maxDrawer = Math.max(DRAWER_HEADER, workspaceHeight - 96);
-  const drawer = Math.min(drawerHeight ?? Math.round(workspaceHeight * 0.36), maxDrawer);
+  const viewSrc = useCallback((box: Box, width: number) => {
+    const [left, top, right, bottom] = box.map((value) => value.toFixed(4));
+    return `${pageUrl}/view?left=${left}&top=${top}&right=${right}&bottom=${bottom}&width=${width}`;
+  }, [pageUrl]);
+  // The register sits below the drawing or beside it; the drawing always keeps some room.
+  const side = layout === "side";
+  const maxDrawer = side ? Math.max(SIDE_STRIP, workspaceSize.w - 360) : Math.max(DRAWER_HEADER, workspaceSize.h - 96);
+  const drawer = side
+    ? Math.min(drawerWidth ?? Math.min(560, Math.max(400, Math.round(workspaceSize.w * 0.34))), maxDrawer)
+    : Math.min(drawerHeight ?? Math.round(workspaceSize.h * 0.36), maxDrawer);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
 
   useLayoutEffect(() => {
     const element = workspace.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => setWorkspaceHeight(entry.contentRect.height));
+    const observer = new ResizeObserver(([entry]) => setWorkspaceSize({ w: entry.contentRect.width, h: entry.contentRect.height }));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -486,6 +498,17 @@ export function App() {
               {busy === "analysis" || runActive ? <Spinner /> : <Icon path={icons.sparkle} className="size-3.5" />}{analyzeLabel}
             </button>
           </>}
+          {drawing && (
+            <button className="tool-button size-8" aria-label={side ? "Move register below the drawing" : "Move register beside the drawing"}
+              title={side ? "Register below" : "Register beside"}
+              onClick={() => {
+                const next = side ? "bottom" : "side";
+                setLayout(next);
+                remember("cortekz-layout", next);
+              }}>
+              <Icon path={side ? icons.panelBottom : icons.panelSide} />
+            </button>
+          )}
           <button className="tool-button size-8" aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"} title="Toggle theme"
             onClick={() => {
               const next = theme === "light" ? "dark" : "light";
@@ -497,13 +520,13 @@ export function App() {
         </div>
       </header>
 
-      <main ref={workspace} className="flex min-h-0 flex-1 flex-col">
+      <main ref={workspace} className={`flex min-h-0 flex-1 ${side ? "flex-row" : "flex-col"}`}>
         {drawing && page ? <>
-          <div className="relative min-h-0 flex-1 bg-workspace">
+          <div className="relative min-h-0 min-w-0 flex-1 bg-workspace">
             {imageFailed ? (
               <p role="alert" className="grid h-full place-items-center text-sm text-body">The sheet could not be loaded. Try uploading the drawing again.</p>
             ) : (
-              <Canvas key={pageUrl} src={`${pageUrl}/preview`} detailSrc={`${pageUrl}/detail`} boxes={boxes} failed={failed}
+              <Canvas key={pageUrl} src={`${pageUrl}/preview`} detailSrc={`${pageUrl}/detail`} viewSrc={viewSrc} boxes={boxes} failed={failed}
                 showBoxes={showBoxes} hover={hover} tool={tool} lensZoom={lensZoom} focus={focus}
                 onBoxClick={(id) => { const row = rows.find((item) => item.id === id); if (row) selectOccurrence(row, false); }}
                 onBackgroundClick={clearSelection} onError={() => setImageFailed(true)}>
@@ -607,8 +630,8 @@ export function App() {
               return next;
             })}
             onExpandAll={(keys) => setExpanded(new Set(keys ?? []))}
-            height={drawer} maxHeight={maxDrawer} searchRef={search}
-            onResize={(height) => { setDrawerHeight(height); }}
+            size={drawer} maxSize={maxDrawer} layout={layout} searchRef={search}
+            onResize={(size) => { if (side) setDrawerWidth(size); else setDrawerHeight(size); }}
             onSelectGroup={selectGroup} onSelectTag={selectTag}
             onSelectOccurrence={(_, row) => selectOccurrence(row)}
             onUpdate={(ids, update) => {
@@ -671,7 +694,7 @@ export function App() {
         <p>The current review is not saved yet. Export it to Excel first if you need it.</p>
       </ConfirmDialog>
 
-      <Toast notice={notice} onDismiss={dismissNotice} bottom={drawing ? drawer + 16 : undefined} />
+      <Toast notice={notice} onDismiss={dismissNotice} bottom={drawing && !side ? drawer + 16 : undefined} right={drawing && side ? drawer + 16 : undefined} />
     </div>
   );
 }

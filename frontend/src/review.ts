@@ -27,8 +27,10 @@ export function mergeDetections(
   const merged = [...rows];
   for (const detection of detections) {
     const tag = normalizedTag(detection.tag);
+    // The same symbol seen twice (overlapping areas, or the offline example and
+    // a live run) is one location, whichever source found it first.
     const match = merged.findIndex((row) =>
-      row.page === page && row.source === source && normalizedTag(row.original_tag) === tag &&
+      row.page === page && normalizedTag(row.original_tag) === tag &&
       overlap(row.bbox, detection.bbox) >= 0.5,
     );
     if (match === -1) {
@@ -36,9 +38,13 @@ export function mergeDetections(
         ...detection, id: `${source}-${page}-${region}-${merged.length}`,
         original_tag: detection.tag, page, regions: [region], source, status: "pending",
       });
-    } else if (!merged[match].regions.includes(region)) {
+    } else {
       const row = merged[match];
-      merged[match] = { ...row, regions: [...row.regions, region].sort((a, b) => a - b) };
+      // A live detection confirms an offline-example row; review state is kept.
+      const confirmed = source === "live" ? "live" : row.source;
+      if (!row.regions.includes(region) || confirmed !== row.source) {
+        merged[match] = { ...row, source: confirmed, regions: [...new Set([...row.regions, region])].sort((a, b) => a - b) };
+      }
     }
   }
   return merged;

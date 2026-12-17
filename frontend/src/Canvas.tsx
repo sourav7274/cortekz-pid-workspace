@@ -10,16 +10,22 @@ type Point = { x: number; y: number };
 
 const MAX_ZOOM = 10; // times the fit-to-screen scale
 const LENS = 260;
+const DETAIL_WIDTH = 6000; // long edge of the /detail render
+const VIEW_MAX = 4096; // largest sharp view the backend renders
+
+type Sharp = { box: Box; url: string };
 
 function editable(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }
 
 export function Canvas({
-  src, detailSrc, boxes, failed, showBoxes, hover, tool, lensZoom, focus, onBoxClick, onBackgroundClick, onError, children,
+  src, detailSrc, viewSrc, boxes, failed, showBoxes, hover, tool, lensZoom, focus, onBoxClick, onBackgroundClick, onError, children,
 }: {
   src: string;
   detailSrc: string;
+  /** URL for a sharp render of part of the sheet: [left, top, right, bottom] at a pixel width. */
+  viewSrc: (box: Box, width: number) => string;
   boxes: CanvasBox[];
   failed: Box[];
   showBoxes: boolean;
@@ -42,6 +48,7 @@ export function Canvas({
   const [lock, setLock] = useState<Point>();
   const [hovered, setHovered] = useState<string>();
   const [dragging, setDragging] = useState(false);
+  const [sharp, setSharp] = useState<Sharp>();
   const drag = useRef<{ id: number; start: Point; view: View; moved: boolean }>(undefined);
   const moved = useRef(false); // true once the user has panned or zoomed
   const viewRef = useRef(view);
@@ -88,6 +95,39 @@ export function Canvas({
     image.src = detailSrc;
     return () => { image.onload = null; };
   }, [detailSrc]);
+
+  // Past what the full-sheet image can show, render the visible area from the
+  // PDF at screen resolution once the view settles, and lay it over the sheet.
+  useEffect(() => {
+    setSharp(undefined);
+  }, [src]);
+
+  useEffect(() => {
+    if (!natural || !size.w || dragging || animate) return;
+    const dpr = window.devicePixelRatio || 1;
+    const sheetWidth = natural.w * view.s * dpr; // device pixels across the whole sheet
+    const available = detailReady ? Math.max(DETAIL_WIDTH * natural.w / Math.max(natural.w, natural.h), natural.w) : natural.w;
+    if (sheetWidth <= available * 1.05) return;
+    const timer = window.setTimeout(() => {
+      // Visible area plus a margin, so small pans stay sharp.
+      const span = (from: number, length: number, total: number): [number, number] => {
+        const start = -from / (view.s * total);
+        const end = (length - from) / (view.s * total);
+        const pad = (end - start) * 0.15;
+        return [Math.max(0, start - pad), Math.min(1, end + pad)];
+      };
+      const [left, right] = span(view.x, size.w, natural.w);
+      const [top, bottom] = span(view.y, size.h, natural.h);
+      if (right - left < 0.002 || bottom - top < 0.002) return;
+      const box: Box = [left, top, right, bottom];
+      const width = Math.min(VIEW_MAX, Math.round((right - left) * sheetWidth));
+      const url = viewSrc(box, width);
+      const image = new Image();
+      image.onload = () => setSharp({ box, url });
+      image.src = url;
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [natural, size, view, dragging, animate, detailReady, viewSrc]);
 
   // Mouse-wheel and trackpad zoom around the cursor.
   useEffect(() => {
@@ -227,7 +267,7 @@ export function Canvas({
       onPointerLeave={() => { if (!drag.current) { setPointer(undefined); setHovered(undefined); } }}
       onDoubleClick={(event) => { if (tool === "pan") zoomAt(local(event), 2, true); }}
     >
-      <div className="absolute top-0 left-0 origin-top-left will-change-transform"
+      <div className={`absolute top-0 left-0 origin-top-left ${dragging || animate ? "will-change-transform" : ""}`}
         style={{
           width: natural?.w, height: natural?.h,
           transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})`,
@@ -239,6 +279,13 @@ export function Canvas({
           onLoad={(event) => {
             if (!natural) setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight });
           }} />
+        {sharp && natural && (
+          <img className="pointer-events-none absolute max-w-none" src={sharp.url} alt="" draggable={false}
+            style={{
+              left: sharp.box[0] * natural.w, top: sharp.box[1] * natural.h,
+              width: (sharp.box[2] - sharp.box[0]) * natural.w, height: (sharp.box[3] - sharp.box[1]) * natural.h,
+            }} />
+        )}
         <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
           {failed.map((box, index) => (
             <rect key={`failed-${index}`} x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]}

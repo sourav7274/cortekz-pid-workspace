@@ -6,6 +6,9 @@ export type Selection = { kind: "group"; key: string } | { kind: "tag"; key: str
 type Update = Partial<Pick<ReviewRow, "tag" | "status">>;
 
 export const DRAWER_HEADER = 52;
+/** Width of the side panel when it is minimized to a strip. */
+export const SIDE_STRIP = 44;
+export type Layout = "bottom" | "side";
 
 function StatusSummary({ rows }: { rows: ReviewRow[] }) {
   const counts = statusCounts(rows);
@@ -28,7 +31,7 @@ function Chevron({ open, label, onClick }: { open: boolean; label: string; onCli
 }
 
 export function ResultsDrawer({
-  rows, selection, focusedId, expanded, onToggle, onExpandAll, height, onResize, maxHeight, searchRef,
+  rows, selection, focusedId, expanded, onToggle, onExpandAll, size, onResize, maxSize, layout, searchRef,
   onSelectGroup, onSelectTag, onSelectOccurrence, onUpdate, empty,
 }: {
   rows: ReviewRow[];
@@ -37,9 +40,11 @@ export function ResultsDrawer({
   expanded: Set<string>;
   onToggle: (key: string) => void;
   onExpandAll: (keys: string[] | null) => void;
-  height: number;
-  onResize: (height: number) => void;
-  maxHeight: number;
+  /** Height at the bottom, width at the side. */
+  size: number;
+  onResize: (size: number) => void;
+  maxSize: number;
+  layout: Layout;
   searchRef: RefObject<HTMLInputElement | null>;
   onSelectGroup: (group: PrefixGroup) => void;
   onSelectTag: (tag: TagGroup) => void;
@@ -50,12 +55,16 @@ export function ResultsDrawer({
   const [query, setQuery] = useState("");
   const [edit, setEdit] = useState<{ key: string; ids: string[]; value: string }>();
   const body = useRef<HTMLDivElement>(null);
-  const resize = useRef<{ start: number; height: number }>(undefined);
+  const resize = useRef<{ start: number; size: number }>(undefined);
+  const side = layout === "side";
+  const minSize = side ? SIDE_STRIP : DRAWER_HEADER;
   const groups = groupRows(rows, query);
   const tags = groups.reduce((sum, group) => sum + group.tags.length, 0);
   const counts = statusCounts(rows);
-  const collapsed = height <= DRAWER_HEADER + 4;
-  const restored = Math.min(Math.max(280, maxHeight * 0.4), maxHeight);
+  const collapsed = size <= minSize + 4;
+  const restored = Math.min(Math.max(side ? 420 : 280, maxSize * 0.4), maxSize);
+  const maximized = size >= maxSize - 2;
+  const toggle = () => onResize(collapsed ? restored : minSize);
 
   // Bring a row selected on the drawing into view.
   const revealKey = focusedId ?? (selection ? `${selection.kind}:${selection.key}` : undefined);
@@ -90,57 +99,87 @@ export function ResultsDrawer({
     const live = items.filter((row) => row.status !== "rejected");
     const pending = items.filter((row) => row.status === "pending");
     if (edit?.key === key) return editor(key, live.map((row) => row.id));
+    const all = items.length > 1 ? " all" : "";
+    // The side panel is narrow, so actions become icon buttons there.
+    const button = (text: string, icon: string, onClick: () => void, extra = "", disabled = false) => (
+      <button className={`mini-button ${side ? "w-7 px-0" : ""} ${extra}`} disabled={disabled} onClick={onClick}
+        aria-label={`${text} ${label}`} title={side ? text : undefined}>
+        {side ? <span aria-hidden="true">{icon}</span> : text}
+      </button>
+    );
     return (
-      <span className="row-actions flex justify-end gap-1" onClick={(event) => event.stopPropagation()}>
+      <span className={`row-actions flex justify-end ${side ? "gap-0" : "gap-1"}`} onClick={(event) => event.stopPropagation()}>
         {live.length === 0 ? (
-          <button className="mini-button" onClick={() => onUpdate(items.map((row) => row.id), { status: "pending" })}>Restore</button>
+          button("Restore", "↺", () => onUpdate(items.map((row) => row.id), { status: "pending" }))
         ) : (
           <>
-            {pending.length > 0 && <button className="mini-button" onClick={() => onUpdate(pending.map((row) => row.id), { status: "approved" })}>
-              Approve{items.length > 1 ? " all" : ""}
-            </button>}
-            <button className="mini-button" disabled={Boolean(edit)} onClick={() => setEdit({ key, ids: live.map((row) => row.id), value: label })}>Edit</button>
-            <button className="mini-button text-danger" onClick={() => onUpdate(live.map((row) => row.id), { status: "rejected" })}>
-              Reject{live.length > 1 ? " all" : ""}
-            </button>
+            {pending.length > 0 && button(`Approve${all}`, "✓", () => onUpdate(pending.map((row) => row.id), { status: "approved" }), "text-success")}
+            {button("Edit", "✎", () => setEdit({ key, ids: live.map((row) => row.id), value: label }), "", Boolean(edit))}
+            {button(`Reject${live.length > 1 ? " all" : ""}`, "✕", () => onUpdate(live.map((row) => row.id), { status: "rejected" }), "text-danger")}
           </>
         )}
       </span>
     );
   }
 
-  return (
-    <section className="relative flex shrink-0 flex-col border-t border-line bg-surface" style={{ height }} aria-label="Instrument register">
-      <div className="drawer-handle absolute -top-1.5 inset-x-0 z-10 h-3 cursor-row-resize" role="separator" aria-orientation="horizontal"
-        aria-label="Resize instrument register" aria-valuenow={Math.round(height)} aria-valuemin={DRAWER_HEADER} aria-valuemax={Math.round(maxHeight)} tabIndex={0}
-        onPointerDown={(event) => {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          resize.current = { start: event.clientY, height };
-        }}
-        onPointerMove={(event) => {
-          if (!resize.current) return;
-          onResize(Math.min(maxHeight, Math.max(DRAWER_HEADER, resize.current.height + resize.current.start - event.clientY)));
-        }}
-        onPointerUp={() => { resize.current = undefined; }}
-        onDoubleClick={() => onResize(collapsed ? restored : DRAWER_HEADER)}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowUp") onResize(Math.min(maxHeight, height + 40));
-          else if (event.key === "ArrowDown") onResize(Math.max(DRAWER_HEADER, height - 40));
-          else return;
-          event.preventDefault();
-        }}>
-        <span className="mx-auto mt-1 block h-1 w-10 rounded-full bg-line" />
-      </div>
+  const handle = (
+    <div className={`drawer-handle absolute z-10 ${side ? "inset-y-0 -left-1.5 w-3 cursor-col-resize" : "inset-x-0 -top-1.5 h-3 cursor-row-resize"}`}
+      role="separator" aria-orientation={side ? "vertical" : "horizontal"}
+      aria-label="Resize instrument register" aria-valuenow={Math.round(size)} aria-valuemin={minSize} aria-valuemax={Math.round(maxSize)} tabIndex={0}
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        resize.current = { start: side ? event.clientX : event.clientY, size };
+      }}
+      onPointerMove={(event) => {
+        if (!resize.current) return;
+        const delta = resize.current.start - (side ? event.clientX : event.clientY);
+        onResize(Math.min(maxSize, Math.max(minSize, resize.current.size + delta)));
+      }}
+      onPointerUp={() => { resize.current = undefined; }}
+      onDoubleClick={toggle}
+      onKeyDown={(event) => {
+        const grow = side ? "ArrowLeft" : "ArrowUp";
+        const shrink = side ? "ArrowRight" : "ArrowDown";
+        if (event.key === grow) onResize(Math.min(maxSize, size + 40));
+        else if (event.key === shrink) onResize(Math.max(minSize, size - 40));
+        else return;
+        event.preventDefault();
+      }}>
+      <span className={`block rounded-full bg-line ${side ? "absolute top-1/2 left-1 h-10 w-1 -translate-y-1/2" : "mx-auto mt-1 h-1 w-10"}`} />
+    </div>
+  );
 
-      <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4" style={{ minHeight: DRAWER_HEADER }}>
-        <button className="flex items-baseline gap-2 text-left" onClick={() => onResize(collapsed ? restored : DRAWER_HEADER)} aria-expanded={!collapsed}>
-          <h2 className="text-sm font-semibold">Instruments</h2>
-          <span className="text-xs text-body">
-            {new Set(rows.map((row) => row.tag.toUpperCase().replace(/[\s-]/g, ""))).size} unique · {rows.length} occurrences
-            {counts.pending > 0 && ` · ${counts.pending} pending`}
-          </span>
+  const summary = (
+    <span className="text-xs text-body">
+      {new Set(rows.map((row) => row.tag.toUpperCase().replace(/[\s-]/g, ""))).size} unique · {rows.length} occurrences
+      {counts.pending > 0 && ` · ${counts.pending} pending`}
+    </span>
+  );
+
+  // Side panel minimized to a strip.
+  if (side && collapsed) {
+    return (
+      <section className="relative flex shrink-0 flex-col items-center border-l border-line bg-surface py-2" style={{ width: size }} aria-label="Instrument register">
+        {handle}
+        <button className="tool-button size-8" title="Show register" aria-label="Show register" onClick={toggle}>‹</button>
+        <button className="mt-2 flex flex-1 items-start justify-center text-sm font-semibold [writing-mode:vertical-rl]" onClick={toggle} aria-expanded={false}>
+          Instruments · {rows.length}
         </button>
-        <label className="relative ml-auto min-w-40 flex-1 sm:max-w-72">
+      </section>
+    );
+  }
+
+  return (
+    <section className={`relative flex shrink-0 flex-col bg-surface ${side ? "border-l border-line" : "border-t border-line"}`}
+      style={side ? { width: size } : { height: size }} aria-label="Instrument register">
+      {handle}
+
+      <header className={`flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 ${side ? "py-2" : ""}`} style={{ minHeight: DRAWER_HEADER }}>
+        <button className="flex items-baseline gap-2 text-left" onClick={toggle} aria-expanded={!collapsed}>
+          <h2 className="text-sm font-semibold">Instruments</h2>
+          {summary}
+        </button>
+        <label className={`relative min-w-40 flex-1 ${side ? "order-last basis-full" : "ml-auto sm:max-w-72"}`}>
           <span className="sr-only">Search instrument IDs</span>
           <input ref={searchRef} className="control h-8 w-full py-0 pr-14 font-mono text-xs" placeholder="Search ID…" value={query}
             onFocus={() => { if (collapsed) onResize(restored); }}
@@ -148,14 +187,14 @@ export function ResultsDrawer({
             onKeyDown={(event) => { if (event.key === "Escape") { setQuery(""); event.currentTarget.blur(); } }} />
           <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-line px-1 font-mono text-[10px] text-body">Ctrl K</kbd>
         </label>
-        <div className="flex items-center gap-0.5">
+        <div className={`flex items-center gap-0.5 ${side ? "ml-auto" : ""}`}>
           <button className="mini-button" disabled={!groups.length} onClick={() => onExpandAll(groups.map((group) => `group:${group.key}`))}>Expand all</button>
           <button className="mini-button" disabled={!expanded.size} onClick={() => onExpandAll(null)}>Collapse all</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
           <button className="tool-button" title={collapsed ? "Show register" : "Minimize register"} aria-label={collapsed ? "Show register" : "Minimize register"}
-            onClick={() => onResize(collapsed ? restored : DRAWER_HEADER)}>{collapsed ? "▴" : "▾"}</button>
-          <button className="tool-button" title={height >= maxHeight - 2 ? "Restore size" : "Maximize register"} aria-label={height >= maxHeight - 2 ? "Restore size" : "Maximize register"}
-            onClick={() => onResize(height >= maxHeight - 2 ? restored : maxHeight)}>{height >= maxHeight - 2 ? "❐" : "□"}</button>
+            onClick={toggle}>{side ? "›" : collapsed ? "▴" : "▾"}</button>
+          <button className="tool-button" title={maximized ? "Restore size" : "Maximize register"} aria-label={maximized ? "Restore size" : "Maximize register"}
+            onClick={() => onResize(maximized ? restored : maxSize)}>{maximized ? "❐" : "□"}</button>
         </div>
       </header>
 
@@ -168,10 +207,10 @@ export function ResultsDrawer({
               <thead className="sticky top-0 z-[1] bg-surface text-xs text-body shadow-[0_1px_0_var(--color-line)]">
                 <tr>
                   <th scope="col" className="px-4 py-2 font-medium">Type / ID / location</th>
-                  <th scope="col" className="w-28 px-3 py-2 text-right font-medium">Unique IDs</th>
-                  <th scope="col" className="w-28 px-3 py-2 text-right font-medium">Occurrences</th>
-                  <th scope="col" className="w-56 px-3 py-2 font-medium">Review</th>
-                  <th scope="col" className="w-64 px-4 py-2 text-right font-medium"><span className="sr-only">Actions</span></th>
+                  {!side && <th scope="col" className="w-28 px-3 py-2 text-right font-medium">Unique IDs</th>}
+                  <th scope="col" className={`${side ? "w-14" : "w-28"} px-3 py-2 text-right font-medium`}>{side ? "Occ." : "Occurrences"}</th>
+                  <th scope="col" className={`${side ? "" : "w-56"} px-3 py-2 font-medium`}>Review</th>
+                  <th scope="col" className={`${side ? "" : "w-64"} px-4 py-2 text-right font-medium`}><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -189,10 +228,10 @@ export function ResultsDrawer({
                           <Chevron open={groupOpen} label={`${groupOpen ? "Collapse" : "Expand"} ${group.prefix}`} onClick={() => onToggle(groupKey)} />
                           <span className="size-2.5 shrink-0 rounded-full" style={{ background: group.type.color }} aria-hidden="true" />
                           <span className="font-mono font-semibold">{group.prefix}</span>
-                          <span className="text-xs text-body">{group.type.label}</span>
+                          <span className="text-xs whitespace-nowrap text-body">{group.type.label}{side && ` · ${group.tags.length} ID${group.tags.length === 1 ? "" : "s"}`}</span>
                         </span>
                       </td>
-                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{group.tags.length}</td>
+                      {!side && <td className="px-3 py-1.5 text-right font-mono tabular-nums">{group.tags.length}</td>}
                       <td className="px-3 py-1.5 text-right font-mono tabular-nums">{group.occurrences}</td>
                       <td className="px-3 py-1.5"><StatusSummary rows={groupRowsList} /></td>
                       <td className="px-4 py-1.5">{actions(groupKey, group.prefix, groupRowsList)}</td>
@@ -212,7 +251,7 @@ export function ResultsDrawer({
                                 : <span className={`font-mono font-medium ${tag.occurrences.every((row) => row.status === "rejected") ? "text-body line-through" : "text-accent"}`}>{tag.tag}</span>}
                             </span>
                           </td>
-                          <td className="px-3 py-1.5" />
+                          {!side && <td className="px-3 py-1.5" />}
                           <td className="px-3 py-1.5 text-right font-mono tabular-nums">{tag.occurrences.length}</td>
                           <td className="px-3 py-1.5"><StatusSummary rows={tag.occurrences} /></td>
                           <td className="px-4 py-1.5">{edit?.key === tagKey ? null : actions(tagKey, tag.tag, tag.occurrences)}</td>
@@ -234,7 +273,7 @@ export function ResultsDrawer({
                                   </span>
                                 )}
                               </td>
-                              <td className="px-3 py-1.5" />
+                              {!side && <td className="px-3 py-1.5" />}
                               <td className="px-3 py-1.5" />
                               <td className="px-3 py-1.5"><StatusSummary rows={[row]} /></td>
                               <td className="px-4 py-1.5">{edit?.key === rowKey ? null : actions(rowKey, row.tag, [row])}</td>
@@ -249,7 +288,7 @@ export function ResultsDrawer({
               <tfoot className="sticky bottom-0 bg-surface text-xs shadow-[0_-1px_0_var(--color-line)]">
                 <tr>
                   <td className="px-4 py-2 font-medium">Total{query && " (filtered)"}</td>
-                  <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{tags}</td>
+                  {!side && <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{tags}</td>}
                   <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{groups.reduce((sum, group) => sum + group.occurrences, 0)}</td>
                   <td colSpan={2} />
                 </tr>

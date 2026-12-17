@@ -37,3 +37,5 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - Visual check: every circular instrument bubble boxed correctly. Misses: about 5 of 13 interlock diamonds (`I-<loop>`), one read as a bare `30102`; tagged valves SDV-30101 and SDV-30112 (SDV-30122, LV-30111, LV-30121 caught).
 - False positives: tag references in the nozzle table text (3 of 10 rows this run). These inflate occurrence counts.
 - Phase 6 inputs: tell the prompt to ignore tags in tables, notes and legends; define interlocks and tagged valves as in scope; filter bare-number tags. Re-run the full benchmark after each prompt change (~$0.22).
+- Valves for later (user, 17 December 2026; note only, not built yet): the detector finds the bubble instruments well; untagged/tagged valve symbols on the lines (control valves, PSV, SDV, manual valves) are mostly missed. Add valve coverage in a later phase for better marks.
+- Nozzle-table false positives (PIT-30101, PIT-30102, PG-30105 read from the nozzle list at about x=0.08, y=0.92) show up as a genuine second "location"; Phase 6 prompt fix should remove them.

@@ -5,12 +5,13 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from .drawings import (
-    MAX_PAGES, InvalidDrawing, describe_page, normalize_image, open_drawing, render, render_detail,
+    MAX_PAGES, VIEW_MAX, InvalidDrawing, describe_page, normalize_image, open_drawing, render, render_detail,
+    render_view,
 )
 from . import analysis
 from .extraction import GatewayError, extract_instruments, gateway_settings
@@ -81,6 +82,22 @@ def detail(drawing_id: UUID, number: int):
         with open_drawing(folder / "drawing.pdf") as document:
             cached.write_bytes(render_detail(document[number - 1]))
     return Response(cached.read_bytes(), media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/drawings/{drawing_id}/pages/{number}/view")
+def view(
+    drawing_id: UUID, number: int,
+    left: float = Query(ge=0, le=1), top: float = Query(ge=0, le=1),
+    right: float = Query(ge=0, le=1), bottom: float = Query(ge=0, le=1),
+    width: int = Query(ge=16, le=VIEW_MAX),
+):
+    """Sharp render of the visible part of a sheet, for deep zoom."""
+    if right - left < 0.001 or bottom - top < 0.001:
+        raise HTTPException(422, "The view area is too small.")
+    folder, _ = drawing_region(drawing_id, number, None)
+    with open_drawing(folder / "drawing.pdf") as document:
+        image = render_view(document[number - 1], (left, top, right, bottom), width)
+    return Response(image, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/drawings/{drawing_id}/pages/{number}/regions/{region_number}")
