@@ -5,6 +5,7 @@ import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
 import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection } from "./ResultsDrawer";
 import { AddUnlocatedDialog, MarkForm, tagOutcome } from "./manual";
+import { ExportDialog, type ExportOptions } from "./export";
 import {
   applyChange, diffRows, located, mergeDetections, newRowId, type Box, type Change, type Detection, type ReviewRow,
 } from "./review";
@@ -121,6 +122,7 @@ export function App() {
   const [markTag, setMarkTag] = useState(""); // tag offered for the next mark
   const [placing, setPlacing] = useState<ReviewRow>(); // unlocated row being marked
   const [addOpen, setAddOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   // Read by undo and redo, which can run from a toast rendered earlier.
@@ -549,14 +551,14 @@ export function App() {
     }
   }
 
-  async function exportWorkbook() {
+  async function exportWorkbook(options: ExportOptions, fileName: string) {
     if (!drawing || busy) return;
     setBusy("export");
     try {
       const response = await fetch(`/api/drawings/${drawing.id}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows }),
+        body: JSON.stringify({ rows, options }),
       });
       if (!response.ok || !response.headers.get("content-type")?.includes("spreadsheetml")) {
         const body = await response.json().catch(() => null);
@@ -565,12 +567,12 @@ export function App() {
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = url;
-      const name = drawing.name.replace(/\.[^.]+$/, "").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "");
-      link.download = name ? `${name}-instruments.xlsx` : "instruments.xlsx";
+      link.download = fileName;
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setExportOpen(false);
       setNotice({ kind: "success", title: "Excel download started", detail: link.download });
     } catch (reason) {
       showError("Excel export failed", reason, "Check your connection and try again.");
@@ -792,9 +794,9 @@ export function App() {
             <button className="control inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={!canUpload} onClick={() => input.current?.click()}>
               <Icon path={icons.upload} className="size-3.5" />{uploading ? "Preparing…" : "Upload"}
             </button>
-            <button className="control inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={!rows.some((row) => row.status !== "rejected") || Boolean(busy) || runActive}
-              onClick={() => void exportWorkbook()}>
-              {busy === "export" ? <Spinner /> : <Icon path={icons.download} className="size-3.5" />}Export Excel
+            <button className="control inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={!rows.length || Boolean(busy) || runActive}
+              onClick={() => setExportOpen(true)}>
+              {busy === "export" ? <Spinner /> : <Icon path={icons.download} className="size-3.5" />}Export Excel…
             </button>
             <button className="primary inline-flex h-8 items-center gap-1.5 py-0 text-xs" disabled={Boolean(busy) || runActive || uploading}
               onClick={() => run || rows.some((row) => row.source === "live") ? setConfirm({ kind: "reanalyze" }) : void startAnalysis()}>
@@ -1031,6 +1033,10 @@ export function App() {
         <p>Every approval, rejection, correction and added instrument in this review is reverted, back to the detections as they arrived.</p>
         <p>You can bring changes back one at a time with Redo.</p>
       </ConfirmDialog>
+      {drawing && (
+        <ExportDialog open={exportOpen} rows={rows} pages={drawing.pages.map((item) => item.number)} drawingName={drawing.name}
+          busy={busy === "export"} onExport={(options, fileName) => void exportWorkbook(options, fileName)} onClose={() => setExportOpen(false)} />
+      )}
       {drawing && (
         <AddUnlocatedDialog open={addOpen} rows={rows} pages={drawing.pages.map((item) => item.number)} defaultPage={page?.number ?? 1}
           onSave={addUnlocated} onClose={() => setAddOpen(false)} />

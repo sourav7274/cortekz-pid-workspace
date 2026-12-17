@@ -1,8 +1,5 @@
-from io import BytesIO
 from typing import Literal
 
-from openpyxl import Workbook
-from openpyxl.styles import Font
 from pydantic import BaseModel, Field, model_validator
 
 from .extraction import Instrument
@@ -74,32 +71,3 @@ class ReviewState(BaseModel):
     # Undo and redo stacks of row changes, kept with the review so they survive a refresh.
     undo: list[dict] = Field(default_factory=list, max_length=200)
     redo: list[dict] = Field(default_factory=list, max_length=200)
-
-
-class ExportRequest(BaseModel):
-    rows: list[ReviewRow] = Field(max_length=5000)
-
-
-def make_workbook(rows: list[ReviewRow]) -> bytes:
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Instruments"
-    sheet.append(["Tag", "Original tag", "Sheet", "Location", "Regions", "Review status", "Source",
-                  "Left", "Top", "Right", "Bottom"])
-    for item in rows:
-        if item.status == "rejected":
-            continue
-        sheet.append([item.tag, item.original_tag, item.page,
-                      "Marked" if item.bbox else "Unlocated",
-                      ", ".join(map(str, item.regions)), item.status,
-                      SOURCES[item.source], *(item.bbox or (None,) * 4)])
-        for column in (1, 2):
-            sheet.cell(sheet.max_row, column).data_type = "s"
-    sheet.freeze_panes = "B2"
-    sheet.auto_filter.ref = sheet.dimensions
-    for cell in sheet[1]:
-        cell.font = Font(bold=True)
-        sheet.column_dimensions[cell.column_letter].width = 22
-    stream = BytesIO()
-    workbook.save(stream)
-    return stream.getvalue()

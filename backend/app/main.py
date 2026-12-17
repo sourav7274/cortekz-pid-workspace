@@ -17,7 +17,8 @@ from .drawings import (
 )
 from . import analysis
 from .extraction import GatewayError, extract_instruments, gateway_settings
-from .review import ASSESSMENT_SHA256, ExportRequest, ReviewState, demo_detections, make_workbook
+from .review import ASSESSMENT_SHA256, ReviewState, demo_detections
+from .workbook import ExportRequest, make_workbook
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -226,8 +227,14 @@ def export(drawing_id: UUID, request: ExportRequest):
             region < 1 or region > len(pages[row.page - 1]["regions"]) for region in row.regions
         ):
             raise HTTPException(422, "A review row refers to a missing sheet or region.")
+    if request.options.pages and any(not 1 <= page <= len(pages) for page in request.options.pages):
+        raise HTTPException(422, "The export refers to a missing sheet.")
+    folder, _ = drawing_metadata(drawing_id)
+    context = {"name": metadata.get("name"), "pages": len(pages), "analysis": analysis.latest(drawing_id)}
+    with open_drawing(folder / "drawing.pdf") as document:
+        workbook = make_workbook(request.rows, request.options, document if request.options.images else None, context)
     return Response(
-        make_workbook(request.rows),
+        workbook,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="instruments.xlsx"'},
     )

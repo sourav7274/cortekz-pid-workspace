@@ -57,6 +57,16 @@ Analysis diagnostics show completed request token usage and gateway spending whe
 - **Undo:** every review action can be undone with the Undo button, the notification's Undo, or Ctrl+Z (redo: Ctrl+Shift+Z or Ctrl+Y). **Undo all** reverts every change after a warning; Redo brings them back one at a time. The history is saved with the review.
 - Rows you add are labelled **Added by you** and exported with the source **Engineer**. They can be deleted; detections are rejected instead.
 
+## Export to Excel
+
+**Export Excel…** opens a dialog that shows how many instrument IDs and occurrences will be exported as you choose:
+
+- **Rows:** approved, pending and rejected. The default is everything except rejected; pending rows are flagged.
+- **Sheets** of a multi-sheet drawing.
+- **Workbook:** the **Instruments** list (one row per ID with occurrence, marked and unlocated counts, sheets, review counts and source) is always included. **Occurrences** lists every location, optionally with **box coordinates** and **symbol images** cropped from the drawing as evidence. **Summary** gives totals by type, status and source, and the analysis coverage.
+
+Your choices are remembered for the next export; the file name starts from the drawing name each time.
+
 ## History
 
 The start screen and the **Recent** menu list earlier drawings with their review progress and analysis status. Uploading a file with the same contents as an earlier upload, detected by SHA-256, offers to open the earlier results or upload it again as a separate copy. Removing a drawing from history deletes its files, review and runs from this computer.
@@ -69,6 +79,6 @@ Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t b
 
 Upload the original assessment `P&ID.pdf` and click **Load offline example**. The example uses manually entered tags and boxes from Regions 12 and 13. Eight detections merge into five review rows. These rows are labeled **Offline example** in the workspace and **Manual demo fixture** in Excel.
 
-Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to exclude it from the export. The workbook includes pending and approved rows with their status, original tag, source, whether they are marked or unlocated, and normalized sheet coordinates. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
+Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to leave it out of the export. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
 
 The app merges detections when the normalized tag and sheet match and the boxes overlap sufficiently, whichever source found them. It keeps separate rows for the same tag at different locations.

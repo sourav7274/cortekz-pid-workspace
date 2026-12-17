@@ -13,7 +13,7 @@ Discussion notes, 17 December 2026. These are plans unless marked implemented.
 - After bounded retries, mark failed areas on the sheet, show partial coverage and offer retry failed areas or rerun all.
 - Support individual undo via button and keyboard. Undo all requires an explicit button and warning confirmation. **Implemented in Phase 4** (row-level change patches in `review.ts`, so undo never removes detections that arrived later; stacks saved with the review, max 200).
 - Allow manual entries without coordinates and flag them as unlocated in the UI and workbook. **Implemented in Phase 4.**
-- Provide an Excel export dialog with sheet and evidence options. Allow a choice of records, defaulting to all except rejected. Keep identifier and count information prominent.
+- Provide an Excel export dialog with sheet and evidence options. Allow a choice of records, defaulting to all except rejected. Keep identifier and count information prominent. **Implemented in Phase 5** (`backend/app/workbook.py`; symbol images embedded without Pillow via a small openpyxl `Image` subclass, capped at 600 per export).
 
 - No wasted side space and no unnecessary page scrolling: the workspace fills the viewport; only panels scroll internally.
 - Browser tab title reflects analysis state while the user is in another tab, e.g. `(42%) Analyzing`, `(1) Error`, `Analysis complete`.
