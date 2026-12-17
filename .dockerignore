@@ -1,0 +1,10 @@
+.git
+.agents
+**/node_modules
+**/.venv
+**/dist
+**/__pycache__
+backend/data
+stress-tests
+.env
+.env.*

@@ -1,0 +1,80 @@
+from pathlib import Path
+
+import pymupdf
+
+TILE_SIZE = 1400
+OVERLAP = 180
+PREVIEW_SIZE = 2400
+MAX_PAGES = 10
+
+
+class InvalidDrawing(ValueError):
+    pass
+
+
+def open_drawing(source: Path | bytes) -> pymupdf.Document:
+    try:
+        drawing = (
+            pymupdf.open(stream=source, filetype="pdf")
+            if isinstance(source, bytes) else pymupdf.open(source)
+        )
+        if drawing.needs_pass or not drawing.is_pdf:
+            drawing.close()
+            raise InvalidDrawing("The PDF must be readable without a password.")
+        return drawing
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError) as exc:
+        raise InvalidDrawing("The file could not be read as a drawing.") from exc
+
+
+def normalize_image(payload: bytes, kind: str) -> bytes:
+    try:
+        with pymupdf.open(stream=payload, filetype=kind) as image:
+            return image.convert_to_pdf()
+    except (pymupdf.FileDataError, RuntimeError, ValueError) as exc:
+        raise InvalidDrawing("The image could not be read.") from exc
+
+
+def tile_starts(length: int) -> list[int]:
+    starts = [0]
+    while starts[-1] + TILE_SIZE < length:
+        starts.append(starts[-1] + TILE_SIZE - OVERLAP)
+    return starts
+
+
+def describe_page(page: pymupdf.Page) -> dict:
+    bounds = page.rect
+    longest = max(bounds.width, bounds.height)
+    if not longest or min(bounds.width, bounds.height) <= 0:
+        raise InvalidDrawing("A page has invalid dimensions.")
+    scale = min(4, 7600 / longest)
+    width = max(1, round(bounds.width * scale))
+    height = max(1, round(bounds.height * scale))
+    regions = []
+    for y in tile_starts(height):
+        for x in tile_starts(width):
+            regions.append([
+                x / width, y / height,
+                min(x + TILE_SIZE, width) / width,
+                min(y + TILE_SIZE, height) / height,
+            ])
+    return {
+        "number": page.number + 1,
+        "width": bounds.width,
+        "height": bounds.height,
+        "has_embedded_text": bool(page.get_text("text").strip()),
+        "regions": regions,
+    }
+
+
+def render(page: pymupdf.Page, region: list[float] | None = None) -> bytes:
+    bounds = page.rect
+    target = PREVIEW_SIZE
+    if region is not None:
+        x0, y0, x1, y1 = region
+        bounds = pymupdf.Rect(
+            x0 * bounds.width, y0 * bounds.height,
+            x1 * bounds.width, y1 * bounds.height,
+        )
+        target = TILE_SIZE
+    scale = target / max(bounds.width, bounds.height)
+    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=bounds).tobytes("png")

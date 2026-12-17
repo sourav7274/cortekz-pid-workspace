@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #fafafa;
+  --color-ink: #171717;
+  --color-body: #4d4d4d;
+  --color-line: #ebebeb;
+  --color-accent: #0070f3;
+  --color-surface: #ffffff;
+  --color-action: #171717;
+  --color-action-hover: #333333;
+  --color-action-text: #ffffff;
+  --color-danger: #9f2424;
+  --color-success: #176342;
+  --font-sans: "Geist", Arial, sans-serif;
+  --font-mono: "Geist Mono", monospace;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-canvas: #141414;
+  --color-surface: #1c1c1c;
+  --color-ink: #ededed;
+  --color-body: #b6b6b6;
+  --color-line: #373737;
+  --color-accent: #79b9ff;
+  --color-action: #ededed;
+  --color-action-hover: #cccccc;
+  --color-action-text: #171717;
+  --color-danger: #ffabab;
+  --color-success: #8fe6ad;
+}
+
+@layer base {
+  body { @apply bg-canvas text-ink antialiased; }
+  button:not(:disabled), select { @apply cursor-pointer; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+}
+
+@layer components {
+  .panel { @apply min-w-0 rounded-xl border border-line bg-surface; }
+  .control { @apply rounded-md border border-line bg-surface px-3 py-2 text-sm font-medium hover:bg-canvas; }
+  .primary { @apply rounded-md bg-action px-4 py-2.5 text-sm font-medium text-action-text hover:bg-action-hover disabled:opacity-60; }
+  .zoom-control { @apply rounded-md px-2 py-1 text-sm font-medium hover:bg-canvas disabled:opacity-40; }
+}
+
+.control, .primary, .zoom-control, .drop-area, .review-row {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.control:active:not(:disabled), .primary:active:not(:disabled), .zoom-control:active:not(:disabled) {
+  transform: scale(.98);
+}
+
+.region-marker { transition: left 160ms ease, top 160ms ease, width 160ms ease, height 160ms ease; }
+.feedback-in, .toast { animation: feedback-in 180ms ease-out both; }
+.spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: spin 750ms linear infinite;
+}
+
+.upload-progress { display: block; width: 100%; height: 4px; accent-color: var(--color-accent); }
+@keyframes feedback-in { from { opacity: 0; transform: translateY(5px); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .control, .primary, .zoom-control, .drop-area, .review-row, .region-marker { transition: none; }
+  .feedback-in, .toast, .spinner { animation: none; }
+}

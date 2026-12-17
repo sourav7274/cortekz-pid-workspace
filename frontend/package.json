@@ -1,0 +1,15 @@
+{
+  "name": "cortekz-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev": "vite", "build": "tsc --noEmit && vite build"},
+  "dependencies": {"react": "^19.2.0", "react-dom": "^19.2.0", "geist": "^1.5.0"},
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@tailwindcss/vite": "^4.3.0",
+    "tailwindcss": "^4.3.0",
+    "typescript": "^6.0.0",
+    "vite": "^8.0.0"
+  }
+}

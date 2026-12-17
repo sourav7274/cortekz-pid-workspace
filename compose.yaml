@@ -1,0 +1,14 @@
+services:
+  workspace:
+    build: .
+    env_file:
+      - path: backend/.env
+        required: false
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      CORTEKZ_DATA: /data
+    volumes:
+      - drawings:/data
+volumes:
+  drawings:
