@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { groupRows, statusCounts, type PrefixGroup, type TagGroup } from "./instruments";
 import type { ReviewRow } from "./review";
+import { checkTag, describeCode } from "./tags";
 
 export type Selection = { kind: "group"; key: string } | { kind: "tag"; key: string };
 type Update = Partial<Pick<ReviewRow, "tag" | "status">>;
@@ -18,6 +19,24 @@ export type UndoControls = {
 /** Width of the side panel when it is minimized to a strip. */
 export const SIDE_STRIP = 44;
 export type Layout = "bottom" | "side";
+
+/** Places where readings disagree; each pair is counted once. */
+function conflictCount(disputed: Map<string, ReviewRow[]>) {
+  const pairs = new Set<string>();
+  for (const [id, others] of disputed) for (const other of others) pairs.add([id, other.id].sort().join("|"));
+  return pairs.size;
+}
+
+/** Review hints from the tag dictionary and from disagreeing reads. */
+function TagFlags({ tag, disputed }: { tag: string; disputed: boolean }) {
+  const problem = checkTag(tag);
+  return (
+    <>
+      {problem && <span className="pill bg-amber-500/12 text-amber-700 dark:text-amber-300" title={`${problem}. Check the tag against the drawing.`}>Check tag</span>}
+      {disputed && <span className="pill bg-red-500/12 text-red-700 dark:text-red-300" title="Another reading exists at the same place. Open the locations to compare.">Conflict</span>}
+    </>
+  );
+}
 
 function StatusSummary({ rows }: { rows: ReviewRow[] }) {
   const counts = statusCounts(rows);
@@ -42,6 +61,7 @@ function Chevron({ open, label, onClick }: { open: boolean; label: string; onCli
 export function ResultsDrawer({
   rows, selection, focusedId, expanded, onToggle, onExpandAll, size, onResize, maxSize, layout, searchRef,
   onSelectGroup, onSelectTag, onSelectOccurrence, onUpdate, onDelete, onAddLocation, onPlace, onAddUnlocated, history, empty,
+  disputed, onResolve, onNextConflict,
 }: {
   rows: ReviewRow[];
   selection?: Selection;
@@ -66,6 +86,11 @@ export function ResultsDrawer({
   onAddUnlocated: () => void;
   history: UndoControls;
   empty: ReactNode;
+  /** Rows that another row reads differently at the same place, with those rows. */
+  disputed: Map<string, ReviewRow[]>;
+  /** Keep one reading of a disputed symbol and reject the others. */
+  onResolve: (keep: ReviewRow, reject: ReviewRow[]) => void;
+  onNextConflict: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [edit, setEdit] = useState<{ key: string; ids: string[]; value: string }>();
@@ -199,6 +224,12 @@ export function ResultsDrawer({
           <h2 className="text-sm font-semibold">Instruments</h2>
           {summary}
         </button>
+        {disputed.size > 0 && (
+          <button className="pill bg-red-500/12 font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300"
+            title="Symbols that overlapping areas read as different tags. Show the next one." onClick={onNextConflict}>
+            {conflictCount(disputed)} {conflictCount(disputed) === 1 ? "conflict" : "conflicts"} · next ›
+          </button>
+        )}
         <label className={`relative min-w-40 flex-1 ${side ? "order-last basis-full" : "ml-auto sm:max-w-72"}`}>
           <span className="sr-only">Search instrument IDs</span>
           <input ref={searchRef} className="control h-8 w-full py-0 pr-14 font-mono text-xs" placeholder="Search ID…" value={query}
@@ -258,7 +289,9 @@ export function ResultsDrawer({
                           <Chevron open={groupOpen} label={`${groupOpen ? "Collapse" : "Expand"} ${group.prefix}`} onClick={() => onToggle(groupKey)} />
                           <span className="size-2.5 shrink-0 rounded-full" style={{ background: group.type.color }} aria-hidden="true" />
                           <span className="font-mono font-semibold">{group.prefix}</span>
-                          <span className="text-xs whitespace-nowrap text-body">{group.type.label}{side && ` · ${group.tags.length} ID${group.tags.length === 1 ? "" : "s"}`}</span>
+                          <span className="min-w-0 truncate text-xs text-body" title={`${describeCode(group.prefix) ?? "Unknown letter code"} · ${group.type.label}`}>
+                            {describeCode(group.prefix) ?? group.type.label}{side && ` · ${group.tags.length} ID${group.tags.length === 1 ? "" : "s"}`}
+                          </span>
                         </span>
                       </td>
                       {!side && <td className="px-3 py-1.5 text-right font-mono tabular-nums">{group.tags.length}</td>}
@@ -279,6 +312,7 @@ export function ResultsDrawer({
                               <Chevron open={tagOpen} label={`${tagOpen ? "Hide" : "Show"} locations of ${tag.tag}`} onClick={() => onToggle(tagKey)} />
                               {edit?.key === tagKey ? editor(tagKey, tag.occurrences.filter((row) => row.status !== "rejected").map((row) => row.id))
                                 : <span className={`font-mono font-medium ${tag.occurrences.every((row) => row.status === "rejected") ? "text-body line-through" : "text-accent"}`}>{tag.tag}</span>}
+                              {edit?.key !== tagKey && <TagFlags tag={tag.tag} disputed={tag.occurrences.some((row) => disputed.has(row.id))} />}
                             </span>
                           </td>
                           {!side && <td className="px-3 py-1.5" />}
@@ -301,6 +335,24 @@ export function ResultsDrawer({
                                     <span className="pill bg-canvas text-body">{row.source === "demo" ? "Offline example" : row.source === "manual" ? "Added by you" : "AI"}</span>
                                     {!row.bbox && <span className="pill bg-amber-500/12 text-amber-700 dark:text-amber-300" title="Not marked on the drawing">Unlocated</span>}
                                     {row.tag !== row.original_tag && <span className="text-body">read as <span className="font-mono">{row.original_tag}</span></span>}
+                                    {disputed.has(row.id) && (() => {
+                                      const others = disputed.get(row.id)!;
+                                      return (
+                                        <span className="flex flex-wrap items-center gap-1.5 rounded-md bg-red-500/8 px-1.5 py-1 text-red-700 dark:text-red-300"
+                                          onClick={(event) => event.stopPropagation()}>
+                                          <span title="An overlapping area read this symbol differently.">Also read as{" "}
+                                            <span className="font-mono">{[...new Set(others.map((other) => other.tag))].join(", ")}</span></span>
+                                          <button className="mini-button border border-line bg-surface" title={`Keep ${row.tag} and reject the other reading`}
+                                            onClick={() => onResolve(row, others)}>Keep <span className="font-mono">{row.tag}</span></button>
+                                          {others.map((other) => (
+                                            <button key={other.id} className="mini-button border border-line bg-surface" title={`Keep ${other.tag} and reject ${row.tag}`}
+                                              onClick={() => onResolve(other, [row, ...others.filter((item) => item.id !== other.id)])}>
+                                              Keep <span className="font-mono">{other.tag}</span>
+                                            </button>
+                                          ))}
+                                        </span>
+                                      );
+                                    })()}
                                   </span>
                                 )}
                               </td>

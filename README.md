@@ -56,6 +56,7 @@ Analysis diagnostics show completed request token usage and gateway spending whe
 - **Add instrument:** adds a tag without a location. It's flagged **Unlocated** in the register and the workbook until you use **Mark on drawing** in its row.
 - **Undo:** every review action can be undone with the Undo button, the notification's Undo, or Ctrl+Z (redo: Ctrl+Shift+Z or Ctrl+Y). **Undo all** reverts every change after a warning; Redo brings them back one at a time. The history is saved with the review.
 - Rows you add are labelled **Added by you** and exported with the source **Engineer**. They can be deleted; detections are rejected instead.
+- **Tag hints:** each letter code is spelled out from a built-in ISA-style dictionary (PAHH: pressure alarm high-high). **Check tag** marks an unknown letter code or unusual tag format. **Conflict** marks a symbol that overlapping areas read as two different tags. The register header shows how many there are; **next ›** jumps to each one, where **Keep** picks the right reading and rejects the other in one undoable step. Hovering the symbol shows both readings.
 
 ## Export to Excel
 
@@ -63,7 +64,7 @@ Analysis diagnostics show completed request token usage and gateway spending whe
 
 - **Rows:** approved, pending and rejected. The default is everything except rejected; pending rows are flagged.
 - **Sheets** of a multi-sheet drawing.
-- **Workbook:** the **Instruments** list (one row per ID with occurrence, marked and unlocated counts, sheets, review counts and source) is always included. **Occurrences** lists every location, optionally with **box coordinates** and **symbol images** cropped from the drawing as evidence. **Summary** gives totals by type, status and source, and the analysis coverage.
+- **Workbook:** the **Instruments** list (one row per ID with its description, occurrence, marked and unlocated counts, sheets, review counts, source and any tag check) is always included. **Occurrences** lists every location, optionally with **box coordinates** and **symbol images** cropped from the drawing as evidence. **Summary** gives totals by type, status and source, and the analysis coverage.
 
 Your choices are remembered for the next export; the file name starts from the drawing name each time.
 
@@ -74,6 +75,10 @@ The start screen and the **Recent** menu list earlier drawings with their review
 ## Run tests
 
 Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t backend` from the repository root. The tests fake the gateway and use no API credits. They cover reply parsing, skipped blank areas, retries, failed-area reruns, pause and cancellation, request caps, budget checks, sharp view rendering, local history, duplicate uploads and saved reviews.
+
+## Measure accuracy
+
+`backend/benchmark/reference-assessment.json` holds 74 hand-checked instrument locations on the assessment drawing. Save a run's JSON (`GET /api/drawings/{id}/analysis/{run_id}`) and run `python -m benchmark.score run.json` from `backend/` to get recall, precision, misses, misreads and false positives. The current prompt scores recall 0.986 and precision 0.973 (Phase 1 prompt: 0.919 and 0.944).
 
 ## Review and export offline
 

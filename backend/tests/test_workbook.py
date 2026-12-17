@@ -34,12 +34,12 @@ class WorkbookTests(unittest.TestCase):
         tables, _ = sheets(make_workbook(ROWS))
         self.assertEqual(list(tables), ["Instruments", "Occurrences", "Summary"])
         header, *body = tables["Instruments"]
-        self.assertEqual(header, ("Tag", "Type", "Occurrences", "Marked", "Unlocated", "Sheets", "Approved", "Pending", "Found by"))
+        self.assertEqual(header, ("Tag", "Type", "Description", "Occurrences", "Marked", "Unlocated", "Sheets", "Approved", "Pending", "Found by", "Tag check"))
         by_tag = {line[0]: line for line in body}
         self.assertNotIn("I-30102", by_tag)
-        self.assertEqual(by_tag["LT-30111"][1:6], ("Level", 3, 2, 1, "1"))
-        self.assertEqual(by_tag["LT-30111"][6:9], (2, 1, "Claude, Engineer"))
-        self.assertEqual(by_tag["Total"][1:3], ("3 IDs", 5))
+        self.assertEqual(by_tag["LT-30111"][1:7], ("Level", "Level transmitter", 3, 2, 1, "1"))
+        self.assertEqual(by_tag["LT-30111"][7:11], (2, 1, "Claude, Engineer", None))
+        self.assertEqual(by_tag["Total"][1:4], ("3 IDs", None, 5))
 
     def test_occurrences_are_numbered_in_sheet_order(self):
         tables, _ = sheets(make_workbook(ROWS))
@@ -55,7 +55,7 @@ class WorkbookTests(unittest.TestCase):
         tables, _ = sheets(make_workbook(ROWS, options))
         self.assertEqual(list(tables), ["Instruments"])
         self.assertEqual([line[0] for line in tables["Instruments"][1:-1]], ["I-30102"])
-        self.assertEqual(tables["Instruments"][0][6], "Rejected")
+        self.assertEqual(tables["Instruments"][0][7], "Rejected")
         only_sheet_two = ExportOptions(pages=[2])
         tables, _ = sheets(make_workbook(ROWS, only_sheet_two))
         self.assertEqual([line[0] for line in tables["Instruments"][1:-1]], ["PT-9"])

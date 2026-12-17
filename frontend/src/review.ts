@@ -19,12 +19,25 @@ function normalizedTag(tag: string) {
   return tag.toUpperCase().replace(/[\s-]/g, "");
 }
 
-function overlap(a: Box, b: Box) {
-  const area = (box: Box) => (box[2] - box[0]) * (box[3] - box[1]);
+const area = (box: Box) => (box[2] - box[0]) * (box[3] - box[1]);
+
+function intersection(a: Box, b: Box) {
   const width = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
   const height = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
-  const intersection = width * height;
-  return intersection / (area(a) + area(b) - intersection);
+  return width * height;
+}
+
+function overlap(a: Box, b: Box) {
+  const shared = intersection(a, b);
+  return shared / (area(a) + area(b) - shared);
+}
+
+/**
+ * Two boxes for one symbol: they mostly overlap, or one sits inside the other
+ * (one area boxed only the tag text, another the whole valve with its label).
+ */
+function sameSymbol(a: Box, b: Box) {
+  return overlap(a, b) >= 0.5 || intersection(a, b) >= 0.7 * Math.min(area(a), area(b));
 }
 
 export function mergeDetections(
@@ -37,7 +50,7 @@ export function mergeDetections(
     // a live run) is one location, whichever source found it first.
     const match = merged.findIndex((row) =>
       row.page === page && row.bbox !== null && normalizedTag(row.original_tag) === tag &&
-      overlap(row.bbox, detection.bbox) >= 0.5,
+      sameSymbol(row.bbox, detection.bbox),
     );
     if (match === -1) {
       merged.push({
@@ -55,6 +68,22 @@ export function mergeDetections(
     }
   }
   return merged;
+}
+
+/**
+ * Rows that another row reads differently at the same place: overlapping areas
+ * disagreed about a symbol, so the engineer should check which tag is right.
+ */
+export function conflicts(rows: ReviewRow[]): Map<string, ReviewRow[]> {
+  const live = rows.filter((row): row is LocatedRow => located(row) && row.status !== "rejected");
+  const found = new Map<string, ReviewRow[]>();
+  for (const row of live) {
+    const others = live.filter((other) =>
+      other.page === row.page && normalizedTag(other.tag) !== normalizedTag(row.tag) && overlap(other.bbox, row.bbox) >= 0.5,
+    );
+    if (others.length) found.set(row.id, others);
+  }
+  return found;
 }
 
 // Undo ------------------------------------------------------------------------

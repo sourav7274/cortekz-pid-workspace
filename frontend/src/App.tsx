@@ -7,7 +7,7 @@ import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection }
 import { AddUnlocatedDialog, MarkForm, tagOutcome } from "./manual";
 import { ExportDialog, type ExportOptions } from "./export";
 import {
-  applyChange, diffRows, located, mergeDetections, newRowId, type Box, type Change, type Detection, type ReviewRow,
+  applyChange, conflicts, diffRows, located, mergeDetections, newRowId, type Box, type Change, type Detection, type ReviewRow,
 } from "./review";
 import { DuplicateUpload, uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 import {
@@ -408,6 +408,23 @@ export function App() {
   }
 
   // Show analysis progress in the browser tab so it can be followed from another tab.
+  // A finished run (complete, errors, stopped) shows only if it finished while the
+  // tab was in the background, and clears once the engineer is back.
+  const [finishedAway, setFinishedAway] = useState(false);
+  const runStatus = run?.status;
+  const lastStatus = useRef(runStatus);
+  useEffect(() => {
+    const was = lastStatus.current;
+    lastStatus.current = runStatus;
+    const active = (status?: string) => status === "running" || status === "paused" || status === "stopping";
+    if (active(was) && !active(runStatus) && document.hidden) setFinishedAway(true);
+    if (active(runStatus)) setFinishedAway(false);
+  }, [runStatus]);
+  useEffect(() => {
+    const back = () => { if (!document.hidden) setFinishedAway(false); };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
   useEffect(() => {
     let title = drawing ? `${drawing.name} · Cortekz` : "Cortekz · Drawing workspace";
     if (run) {
@@ -415,12 +432,13 @@ export function App() {
       const { percent } = analysisProgress(run);
       if (run.status === "running") title = `(${percent}%) Analyzing · Cortekz`;
       else if (run.status === "paused") title = `(${percent}%) Paused · Cortekz`;
+      else if (!finishedAway) { /* seen already: plain title */ }
       else if (failures) title = `(${failures}) ${failures === 1 ? "Error" : "Errors"} · Cortekz`;
       else if (run.status === "completed") title = "✓ Analysis complete · Cortekz";
       else if (run.status === "cancelled") title = "Analysis stopped · Cortekz";
     }
     document.title = title;
-  }, [drawing, run]);
+  }, [drawing, run, finishedAway]);
 
   // Poll the running analysis and merge new detections as they arrive.
   const runId = run?.id;
@@ -616,6 +634,10 @@ export function App() {
   }, [rows, selection]);
   const ordered = useMemo(() => groupRows(selectedRows).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences)), [selectedRows]);
   const selectedIds = useMemo(() => new Set(selectedRows.map((row) => row.id)), [selectedRows]);
+  const disputed = useMemo(() => conflicts(rows), [rows]);
+  // Disputed locations in register order, for "next conflict".
+  const disputedOrder = useMemo(() => groupRows(rows).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences))
+    .filter((row) => disputed.has(row.id)), [rows, disputed]);
 
   function clearSelection() {
     setSelection(undefined);
@@ -724,7 +746,8 @@ export function App() {
   const boxes: CanvasBox[] = pageRows
     .filter((row) => selectedIds.has(row.id) || ((colorMode === "status" || row.status !== "rejected") && !hidden.has(categoryOf(row, colorMode).key)))
     .map((row) => ({
-      id: row.id, bbox: row.bbox, label: row.tag,
+      id: row.id, bbox: row.bbox,
+      label: disputed.has(row.id) ? `${row.tag} · also read as ${[...new Set(disputed.get(row.id)!.map((other) => other.tag))].join(", ")}` : row.tag,
       color: categoryOf(row, colorMode).color,
       state: selectedIds.has(row.id) ? "selected" : selection ? "dim" : "normal",
     }));
@@ -973,6 +996,19 @@ export function App() {
             onAddLocation={(tag) => { selectTag(tag); startMarking(tag.tag); }}
             onPlace={(row) => { startMarking(row.tag); setPlacing(row); setPageIndex(Math.max(0, drawing.pages.findIndex((item) => item.number === row.page))); }}
             onAddUnlocated={() => setAddOpen(true)}
+            disputed={disputed}
+            onResolve={(keep, reject) => {
+              const set = new Set(reject.map((row) => row.id));
+              const dropped = [...new Set(reject.map((row) => row.tag))].join(", ");
+              commit(`Kept ${keep.tag}, rejected ${dropped}`, (current) => current.map((row) => set.has(row.id) ? { ...row, status: "rejected" } : row));
+              selectOccurrence(keep, false);
+            }}
+            onNextConflict={() => {
+              const list = disputedOrder;
+              if (!list.length) return;
+              const index = list.findIndex((row) => row.id === focusedId);
+              selectOccurrence(list[(index + 1) % list.length]);
+            }}
             history={{
               undo: past.at(-1)?.label, redo: future.at(-1)?.label, count: past.length,
               onUndo: undo, onRedo: redo, onUndoAll: () => setConfirm({ kind: "undoAll" }),

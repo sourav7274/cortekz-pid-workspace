@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Box } from "./review";
 
 export type CanvasBox = { id: string; bbox: Box; color: string; label: string; state: "normal" | "selected" | "dim" };
@@ -12,7 +12,6 @@ const MAX_ZOOM = 10; // times the fit-to-screen scale
 const LENS = 260;
 const MIN_MARK = 6; // screen pixels; smaller drags count as clicks
 const FORM_WIDTH = 320;
-const DETAIL_WIDTH = 6000; // long edge of the /detail render
 const VIEW_MAX = 4096; // largest sharp view the backend renders
 
 type Sharp = { box: Box; url: string };
@@ -63,6 +62,29 @@ export function Canvas({
   const moved = useRef(false); // true once the user has panned or zoomed
   const viewRef = useRef(view);
   viewRef.current = view;
+  const frame = useRef<number>(undefined);
+
+  /**
+   * Move the view, optionally eased over 300 ms. Animated in JavaScript rather than
+   * with a CSS transition so the screen-space box overlay moves with the sheet.
+   */
+  const goTo = useCallback((target: View, animated: boolean) => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = undefined;
+    if (!animated) { setAnimate(false); setView(target); return; }
+    const from = viewRef.current;
+    const start = performance.now();
+    setAnimate(true);
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / 300);
+      const e = 1 - (1 - t) ** 3;
+      setView({ s: from.s + (target.s - from.s) * e, x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e });
+      if (t < 1) frame.current = requestAnimationFrame(step);
+      else { frame.current = undefined; setAnimate(false); }
+    };
+    frame.current = requestAnimationFrame(step);
+  }, []);
+  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
 
   const fitScale = natural && size.w && size.h ? Math.min(size.w / natural.w, size.h / natural.h) * 0.96 : 1;
   const clamp = useCallback((s: number) => Math.min(fitScale * MAX_ZOOM, Math.max(fitScale * 0.5, s)), [fitScale]);
@@ -70,19 +92,22 @@ export function Canvas({
   const fit = useCallback((animated = true) => {
     if (!natural || !size.w) return;
     moved.current = false;
-    setAnimate(animated);
-    setView({ s: fitScale, x: (size.w - natural.w * fitScale) / 2, y: (size.h - natural.h * fitScale) / 2 });
-  }, [fitScale, natural, size]);
+    goTo({ s: fitScale, x: (size.w - natural.w * fitScale) / 2, y: (size.h - natural.h * fitScale) / 2 }, animated);
+  }, [fitScale, natural, size, goTo]);
 
   const zoomAt = useCallback((point: Point, factor: number, animated = false) => {
     moved.current = true;
-    setAnimate(animated);
-    setView((current) => {
+    const towards = (current: View) => {
       const s = clamp(current.s * factor);
       const k = s / current.s;
       return { s, x: point.x - (point.x - current.x) * k, y: point.y - (point.y - current.y) * k };
-    });
-  }, [clamp]);
+    };
+    if (animated) goTo(towards(viewRef.current), true);
+    else {
+      if (frame.current) { cancelAnimationFrame(frame.current); frame.current = undefined; setAnimate(false); }
+      setView(towards); // functional, so fast wheel events don't drop steps
+    }
+  }, [clamp, goTo]);
 
   // Track the container size; refit while the user has not moved the drawing.
   useLayoutEffect(() => {
@@ -97,14 +122,17 @@ export function Canvas({
     if (!moved.current) fit(false);
   }, [fit]);
 
-  // Load the sharp render in the background, then swap it in.
+  // The 6000 px render (about 100 MB decoded) is only needed by the magnifier;
+  // the sheet itself uses the preview plus a screen-sized sharp view.
+  const magnifying = tool === "magnify";
   useEffect(() => {
     setDetailReady(false);
+    if (!magnifying) return;
     const image = new Image();
     image.onload = () => setDetailReady(true);
     image.src = detailSrc;
     return () => { image.onload = null; };
-  }, [detailSrc]);
+  }, [detailSrc, magnifying]);
 
   // Past what the full-sheet image can show, render the visible area from the
   // PDF at screen resolution once the view settles, and lay it over the sheet.
@@ -116,8 +144,7 @@ export function Canvas({
     if (!natural || !size.w || dragging || animate) return;
     const dpr = window.devicePixelRatio || 1;
     const sheetWidth = natural.w * view.s * dpr; // device pixels across the whole sheet
-    const available = detailReady ? Math.max(DETAIL_WIDTH * natural.w / Math.max(natural.w, natural.h), natural.w) : natural.w;
-    if (sheetWidth <= available * 1.05) return;
+    if (sheetWidth <= natural.w * 1.05) return;
     const timer = window.setTimeout(() => {
       // Visible area plus a margin, so small pans stay sharp.
       const span = (from: number, length: number, total: number): [number, number] => {
@@ -137,7 +164,7 @@ export function Canvas({
       image.src = url;
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [natural, size, view, dragging, animate, detailReady, viewSrc]);
+  }, [natural, size, view, dragging, animate, viewSrc]);
 
   // Mouse-wheel and trackpad zoom around the cursor.
   useEffect(() => {
@@ -170,17 +197,10 @@ export function Canvas({
     const centerX = (left + right) / 2 * natural.w;
     const centerY = (top + bottom) / 2 * natural.h;
     moved.current = true;
-    setAnimate(true);
-    setView({ s, x: size.w / 2 - centerX * s, y: size.h / 2 - centerY * s });
+    goTo({ s, x: size.w / 2 - centerX * s, y: size.h / 2 - centerY * s }, true);
     // Only a new request should move the view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.key, natural]);
-
-  useEffect(() => {
-    if (!animate) return;
-    const timer = window.setTimeout(() => setAnimate(false), 320);
-    return () => window.clearTimeout(timer);
-  }, [animate, view]);
 
   // Keyboard shortcuts that act on the canvas.
   useEffect(() => {
@@ -259,7 +279,68 @@ export function Canvas({
     return best;
   }
 
-  const visible = boxes.filter((box) => showBoxes || box.state === "selected" || (hover && box.id === hovered));
+  // The sheet: a bitmap layer scaled by CSS. Memoized so pointer moves don't re-render it.
+  const sheet = useMemo(() => (
+    <div className="absolute top-0 left-0 origin-top-left"
+      style={{
+        width: natural?.w, height: natural?.h,
+        transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})`,
+        visibility: natural ? "visible" : "hidden",
+      }}>
+      <img className="block size-full bg-white shadow-[0_0_0_1px_rgba(0,0,0,.08),0_8px_30px_rgba(0,0,0,.12)]"
+        src={src} alt="Drawing sheet" draggable={false} onError={onError}
+        onLoad={(event) => {
+          const { naturalWidth: w, naturalHeight: h } = event.currentTarget;
+          setNatural((current) => current ?? { w, h });
+        }} />
+      {sharp && natural && (
+        <img className="pointer-events-none absolute max-w-none" src={sharp.url} alt="" draggable={false}
+          style={{
+            left: sharp.box[0] * natural.w, top: sharp.box[1] * natural.h,
+            width: (sharp.box[2] - sharp.box[0]) * natural.w, height: (sharp.box[3] - sharp.box[1]) * natural.h,
+          }} />
+      )}
+    </div>
+  ), [natural, view, src, sharp, onError]);
+
+  // Boxes are drawn in screen space, in an SVG the size of the canvas. Inside the
+  // scaled sheet they would make the browser rasterize a layer tens of thousands of
+  // pixels wide at deep zoom (memory blow-ups, boxes briefly painted solid).
+  const overlay = useMemo(() => {
+    if (!natural || !size.w) return null;
+    const place = (box: Box) => {
+      const x = view.x + box[0] * natural.w * view.s;
+      const y = view.y + box[1] * natural.h * view.s;
+      return { x, y, width: (box[2] - box[0]) * natural.w * view.s, height: (box[3] - box[1]) * natural.h * view.s };
+    };
+    const onScreen = (r: { x: number; y: number; width: number; height: number }) =>
+      r.x + r.width >= -8 && r.y + r.height >= -8 && r.x <= size.w + 8 && r.y <= size.h + 8;
+    const shown = boxes.filter((box) => showBoxes || box.state === "selected" || (hover && box.id === hovered));
+    return (
+      <svg className="pointer-events-none absolute inset-0" width={size.w} height={size.h} aria-hidden="true">
+        {failed.map((box, index) => {
+          const r = place(box);
+          return onScreen(r) && <rect key={`failed-${index}`} {...r} fill="rgba(220,38,38,.06)" stroke="#dc2626" strokeWidth={1.5} strokeDasharray="6 4" />;
+        })}
+        {[drawn, draft].filter((box): box is Box => Boolean(box)).map((box, index) => (
+          <rect key={`mark-${index}`} {...place(box)} fill="rgba(37,99,235,.08)" stroke="#2563eb" strokeWidth={1.5} strokeDasharray="5 3" />
+        ))}
+        {shown.map((box) => {
+          const r = place(box.bbox);
+          if (!onScreen(r)) return null;
+          const active = box.state === "selected" || box.id === hovered;
+          return (
+            <g key={box.id} opacity={box.state === "dim" && box.id !== hovered ? 0.28 : 1} className="canvas-box">
+              {active && <rect x={r.x - 2} y={r.y - 2} width={r.width + 4} height={r.height + 4}
+                fill="none" stroke={box.color} strokeOpacity={0.3} strokeWidth={3} rx={2} />}
+              <rect {...r} fill={box.color} fillOpacity={active ? 0.16 : 0.08} stroke={box.color} strokeWidth={active ? 1.5 : 1} />
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }, [natural, size, view, boxes, failed, drawn, draft, showBoxes, hover, hovered]);
+
   const hoveredBox = hover ? boxes.find((box) => box.id === hovered) : undefined;
   const lensAt = tool === "magnify" ? lock ?? pointer : undefined;
   const lensImage = detailReady ? detailSrc : src;
@@ -291,8 +372,7 @@ export function Canvas({
           if (!current.moved && Math.hypot(dx, dy) > 4) { current.moved = true; setDragging(true); setHovered(undefined); }
           if (current.moved) {
             moved.current = true;
-            setAnimate(false);
-            setView({ ...current.view, x: current.view.x + dx, y: current.view.y + dy });
+            goTo({ ...current.view, x: current.view.x + dx, y: current.view.y + dy }, false);
           }
           return;
         }
@@ -320,47 +400,8 @@ export function Canvas({
       onPointerLeave={() => { if (!drag.current) { setPointer(undefined); setHovered(undefined); } }}
       onDoubleClick={(event) => { if (tool === "pan") zoomAt(local(event), 2, true); }}
     >
-      <div className={`absolute top-0 left-0 origin-top-left ${dragging || animate ? "will-change-transform" : ""}`}
-        style={{
-          width: natural?.w, height: natural?.h,
-          transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})`,
-          transition: animate ? "transform 300ms cubic-bezier(.2,.7,.2,1)" : "none",
-          visibility: natural ? "visible" : "hidden",
-        }}>
-        <img className="block size-full bg-white shadow-[0_0_0_1px_rgba(0,0,0,.08),0_8px_30px_rgba(0,0,0,.12)]"
-          src={detailReady ? detailSrc : src} alt="Drawing sheet" draggable={false} onError={onError}
-          onLoad={(event) => {
-            if (!natural) setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight });
-          }} />
-        {sharp && natural && (
-          <img className="pointer-events-none absolute max-w-none" src={sharp.url} alt="" draggable={false}
-            style={{
-              left: sharp.box[0] * natural.w, top: sharp.box[1] * natural.h,
-              width: (sharp.box[2] - sharp.box[0]) * natural.w, height: (sharp.box[3] - sharp.box[1]) * natural.h,
-            }} />
-        )}
-        <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
-          {failed.map((box, index) => (
-            <rect key={`failed-${index}`} x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]}
-              fill="rgba(220,38,38,.06)" stroke="#dc2626" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
-          ))}
-          {[drawn, draft].filter((box): box is Box => Boolean(box)).map((box, index) => (
-            <rect key={`mark-${index}`} x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]}
-              fill="rgba(37,99,235,.08)" stroke="#2563eb" strokeWidth={2} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" />
-          ))}
-          {visible.map((box) => {
-            const active = box.state === "selected" || box.id === hovered;
-            return (
-              <g key={box.id} opacity={box.state === "dim" && box.id !== hovered ? 0.28 : 1} className="canvas-box">
-                {active && <rect x={box.bbox[0]} y={box.bbox[1]} width={box.bbox[2] - box.bbox[0]} height={box.bbox[3] - box.bbox[1]}
-                  fill="none" stroke={box.color} strokeOpacity={0.3} strokeWidth={8} vectorEffect="non-scaling-stroke" />}
-                <rect x={box.bbox[0]} y={box.bbox[1]} width={box.bbox[2] - box.bbox[0]} height={box.bbox[3] - box.bbox[1]}
-                  fill={box.color} fillOpacity={active ? 0.2 : 0.1} stroke={box.color} strokeWidth={active ? 2.5 : 1.5} vectorEffect="non-scaling-stroke" />
-              </g>
-            );
-          })}
-        </svg>
-      </div>
+      {sheet}
+      {overlay}
 
       {hoveredBox && pointer && !dragging && tool !== "magnify" && !draft && (
         <div className="pointer-events-none absolute z-10 rounded-md bg-ink px-2 py-1 font-mono text-xs font-medium text-canvas shadow-lg"

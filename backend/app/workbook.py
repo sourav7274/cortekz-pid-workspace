@@ -14,6 +14,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field, field_validator
 
 from .review import SOURCES, ReviewRow
+from .tags import check, describe, letters
 
 Status = Literal["pending", "approved", "rejected"]
 STATUS_LABELS = {"approved": "Approved", "pending": "Pending", "rejected": "Rejected"}
@@ -131,21 +132,23 @@ def text(sheet: Worksheet, *columns: int):
 
 def instrument_sheet(sheet: Worksheet, groups, statuses: list[str]):
     sheet.title = "Instruments"
-    columns = ["Tag", "Type", "Occurrences", "Marked", "Unlocated", "Sheets",
-               *(STATUS_LABELS[status] for status in ("approved", "pending", "rejected") if status in statuses), "Found by"]
+    columns = ["Tag", "Type", "Description", "Occurrences", "Marked", "Unlocated", "Sheets",
+               *(STATUS_LABELS[status] for status in ("approved", "pending", "rejected") if status in statuses),
+               "Found by", "Tag check"]
     sheet.append(columns)
-    style_header(sheet, 1, [18, 14, 13, 10, 11, 10, *([11] * (len(columns) - 7)), 26])
+    style_header(sheet, 1, [18, 14, 32, 13, 10, 11, 10, *([11] * (len(columns) - 10)), 26, 22])
     for tag, items in groups:
         counts = Counter(row.status for row in items)
         sources = sorted({SOURCES[row.source] for row in items})
         sheet.append([
-            tag, instrument_type(tag), len(items), sum(row.bbox is not None for row in items),
+            tag, instrument_type(tag), describe(letters(tag)) or "", len(items), sum(row.bbox is not None for row in items),
             sum(row.bbox is None for row in items), ", ".join(str(page) for page in sorted({row.page for row in items})),
             *(counts[status] for status in ("approved", "pending", "rejected") if status in statuses), ", ".join(sources),
+            check(tag) or "",
         ])
         text(sheet, 1)
     total = sheet.max_row + 1
-    sheet.append(["Total", f"{len(groups)} {'ID' if len(groups) == 1 else 'IDs'}", sum(len(items) for _, items in groups)])
+    sheet.append(["Total", f"{len(groups)} {'ID' if len(groups) == 1 else 'IDs'}", None, sum(len(items) for _, items in groups)])
     for cell in sheet[total]:
         cell.font = HEADER
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, total - 1)}"
