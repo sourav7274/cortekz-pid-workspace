@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from .drawings import (
     MAX_PAGES, InvalidDrawing, describe_page, normalize_image, open_drawing, render,
 )
+from . import analysis
 from .extraction import GatewayError, extract_instruments, gateway_settings
 from .review import ASSESSMENT_SHA256, ExportRequest, demo_detections, make_workbook
 
@@ -95,6 +96,22 @@ def drawing_metadata(drawing_id: UUID):
     if not metadata.is_file():
         raise HTTPException(404, "Drawing not found.")
     return folder, json.loads(metadata.read_text(encoding="utf-8"))
+
+
+@app.post("/api/drawings/{drawing_id}/analysis", status_code=202)
+def analyze(drawing_id: UUID, retry: UUID | None = None):
+    folder, metadata = drawing_metadata(drawing_id)
+    return analysis.start(drawing_id, folder, metadata["pages"], retry)
+
+
+@app.get("/api/drawings/{drawing_id}/analysis/{run_id}")
+def analysis_status(drawing_id: UUID, run_id: UUID):
+    return analysis.snapshot(drawing_id, run_id)
+
+
+@app.post("/api/drawings/{drawing_id}/analysis/{run_id}/cancel")
+def cancel_analysis(drawing_id: UUID, run_id: UUID):
+    return analysis.cancel(drawing_id, run_id)
 
 
 @app.get("/api/drawings/{drawing_id}/demo")

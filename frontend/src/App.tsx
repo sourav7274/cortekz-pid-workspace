@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AnalysisPanel, analysisActive, type Analysis } from "./AnalysisPanel";
 import { DrawingViewport } from "./DrawingViewport";
 import { Spinner, Toast, type Notice } from "./feedback";
 import { InstrumentReview } from "./InstrumentReview";
 import { mergeDetections, type Detection, type ReviewRow } from "./review";
 import { uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 
-type Extraction = { instruments: Detection[]; usage: { input_tokens?: number; output_tokens?: number } };
 type Theme = "light" | "dark";
 
 function initialTheme(): Theme {
@@ -27,19 +27,18 @@ export function App() {
   const [failedImage, setFailedImage] = useState("");
   const [theme, setTheme] = useState(initialTheme);
   const [extracting, setExtracting] = useState("");
-  const [results, setResults] = useState<Record<string, Extraction>>({});
-  const [extractionError, setExtractionError] = useState<{ url: string; message: string }>();
+  const [run, setRun] = useState<Analysis>();
+  const ingested = useRef(new Set<string>());
   const [selected, setSelected] = useState<string>();
   const [rows, setRows] = useState<ReviewRow[]>([]);
   const [exporting, setExporting] = useState(false);
   const busy = Boolean(uploadProgress);
-  const canUpload = !busy && !exporting && !extracting;
+  const canUpload = !busy && !exporting && !extracting && !analysisActive(run);
   const dismissNotice = useCallback(() => setNotice(undefined), []);
   const page = drawing?.pages[pageIndex];
   const pageUrl = drawing && page ? `/api/drawings/${drawing.id}/pages/${page.number}` : "";
   const region = regionIndex === undefined ? undefined : page?.regions[regionIndex];
   const regionUrl = regionIndex === undefined ? "" : `${pageUrl}/regions/${regionIndex + 1}`;
-  const result = results[regionUrl];
   const box = rows.find((row) => row.id === selected && row.page === page?.number)?.bbox;
 
   useEffect(() => {
@@ -53,26 +52,64 @@ export function App() {
     });
   }, [selected]);
 
-  async function extract() {
-    if (!regionUrl || !page || regionIndex === undefined || extracting) return;
-    setExtracting(regionUrl);
-    setExtractionError(undefined);
-    try {
-      const response = await fetch(`${regionUrl}/extract`, { method: "POST" });
-      const body = await response.json().catch(() => null);
-      if (!response.ok || !body) {
-        throw new Error(typeof body?.detail === "string" ? body.detail : "Extraction failed. Check that the updated backend is running.");
+  const analysisUrl = drawing ? `/api/drawings/${drawing.id}/analysis` : "";
+  const runActive = analysisActive(run);
+  const runId = run?.id;
+
+  useEffect(() => {
+    if (!runActive || !runId) return;
+    let disposed = false;
+    let timer: number;
+    const controller = new AbortController();
+
+    async function poll() {
+      try {
+        const response = await fetch(`${analysisUrl}/${runId}`, { signal: controller.signal });
+        if (!response.ok) throw new Error("Could not refresh analysis status.");
+        const next: Analysis = await response.json();
+        if (disposed) return;
+        const fresh = next.tiles.filter((tile) => {
+          const key = `${tile.page}-${tile.region}`;
+          if (!tile.result || ingested.current.has(key)) return false;
+          ingested.current.add(key);
+          return true;
+        });
+        if (fresh.length) {
+          setRows((current) => fresh.reduce((merged, tile) =>
+            mergeDetections(merged, tile.result!.instruments, tile.page, tile.region, "live"), current));
+        }
+        setRun((current) => current?.status === "stopping" && next.status === "running" ? current : next);
+        if (!analysisActive(next)) return;
+      } catch {
+        if (disposed) return;
+        setNotice({ kind: "error", title: "Analysis updates unavailable", detail: "Retrying the connection to the server." });
       }
-      setResults((current) => ({ ...current, [regionUrl]: body }));
-      setRows((current) => mergeDetections(current, body.instruments, page.number, regionIndex + 1, "live"));
-      setNotice({
-        kind: "success", title: "Extraction finished",
-        detail: body.instruments.length
-          ? `Region ${regionIndex + 1} returned ${body.instruments.length} detections. Check Instrument review.`
-          : `No complete instrument tags found in Region ${regionIndex + 1}.`,
-      });
+      timer = window.setTimeout(poll, 1500);
+    }
+
+    void poll();
+    return () => {
+      disposed = true;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [analysisUrl, runActive, runId]);
+
+  async function changeAnalysis(action: "start" | "cancel", retry?: string) {
+    if (!drawing || extracting) return;
+    setExtracting("analysis");
+    setError("");
+    try {
+      const url = action === "cancel" ? `${analysisUrl}/${run?.id}/cancel`
+        : retry ? `${analysisUrl}?retry=${encodeURIComponent(retry)}` : analysisUrl;
+      const response = await fetch(url, { method: "POST" });
+      const body = await response.json();
+      if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Analysis request failed.");
+      if (action === "start" && !retry) ingested.current.clear();
+      // A completed response to cancel can race with polling. Let polling merge the final detections.
+      if (action === "start" || analysisActive(body)) setRun(body);
     } catch (reason) {
-      setExtractionError({ url: regionUrl, message: reason instanceof Error ? reason.message : "Extraction failed." });
+      showError("Analysis request failed", reason, "Try again.");
     } finally {
       setExtracting("");
     }
@@ -82,7 +119,6 @@ export function App() {
     if (!drawing || extracting) return;
     setExtracting("demo");
     setError("");
-    setExtractionError(undefined);
     try {
       const response = await fetch(`/api/drawings/${drawing.id}/demo`);
       if (!response.ok) throw new Error("The offline example could not be loaded. Try uploading the assessment PDF again.");
@@ -156,8 +192,8 @@ export function App() {
       setRegionIndex(undefined);
       setSelected(undefined);
       setRows([]);
-      setResults({});
-      setExtractionError(undefined);
+      setRun(undefined);
+      ingested.current.clear();
       setFailedImage("");
       setNotice({ kind: "success", title: "Drawing ready", detail: `${uploaded.name} · ${uploaded.pages.length} ${uploaded.pages.length === 1 ? "sheet" : "sheets"}` });
     } catch (reason) {
@@ -188,7 +224,7 @@ export function App() {
         <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-[32px] leading-tight font-semibold tracking-[-0.04em]">Drawing workspace</h1>
-            <p className="mt-2 text-sm text-body">Inspect a P&ID sheet and the regions prepared for extraction.</p>
+            <p className="mt-2 text-sm text-body">Analyze a P&ID and review instruments against the source drawing.</p>
           </div>
           <input ref={input} hidden type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={(event) => {
             const file = event.target.files?.[0];
@@ -207,12 +243,22 @@ export function App() {
             <span className="grid size-8 shrink-0 place-items-center rounded-md bg-accent/10 text-accent"><Spinner /></span>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{uploadProgress.name}</p>
-              <p className="mt-1 text-xs text-body" role="status">{uploadProgress.preparing ? "Preparing sheets and extraction regions…" : "Uploading drawing…"}</p>
+              <p className="mt-1 text-xs text-body" role="status">{uploadProgress.preparing ? "Preparing sheets…" : "Uploading drawing…"}</p>
               <progress className="upload-progress mt-2" aria-label={uploadProgress.preparing ? "Preparing drawing" : "Uploading drawing"} max={100} value={uploadProgress.percent ?? undefined} />
             </div>
             {uploadProgress.percent !== null && <span className="text-xs font-mono text-body">{uploadProgress.percent}%</span>}
           </div>
         )}
+        {drawing && <AnalysisPanel run={run} disabled={busy || Boolean(extracting)}
+          onStart={(retry) => void changeAnalysis("start", retry)}
+          onCancel={() => void changeAnalysis("cancel")}
+          onLocate={(tile) => {
+            setPageIndex(drawing.pages.findIndex((item) => item.number === tile.page));
+            setRegionIndex(tile.region - 1);
+            setSelected(undefined);
+            setFailedImage("");
+          }}
+        />}
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <section className="panel">
             <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
@@ -237,6 +283,12 @@ export function App() {
                     left: `${region[0] * 100}%`, top: `${region[1] * 100}%`,
                     width: `${(region[2] - region[0]) * 100}%`, height: `${(region[3] - region[1]) * 100}%`,
                   }} />}
+                  {run?.tiles.filter((tile) => tile.status === "failed" && tile.page === page.number).map((tile) => (
+                    <div key={tile.region} aria-hidden="true" className="pointer-events-none absolute border-2 border-red-600 bg-red-500/10" style={{
+                      left: `${tile.bbox[0] * 100}%`, top: `${tile.bbox[1] * 100}%`,
+                      width: `${(tile.bbox[2] - tile.bbox[0]) * 100}%`, height: `${(tile.bbox[3] - tile.bbox[1]) * 100}%`,
+                    }} />
+                  ))}
                   {box && <div ref={marker} className="pointer-events-none absolute border-2 border-amber-700 bg-amber-400/35" style={{
                     left: `${box[0] * 100}%`, top: `${box[1] * 100}%`,
                     width: `${(box[2] - box[0]) * 100}%`, height: `${(box[3] - box[1]) * 100}%`,
@@ -273,50 +325,21 @@ export function App() {
             </div>
           </section>
           <aside className="panel">
-            <h2 className="border-b border-line px-4 py-4 text-sm font-medium">Extraction regions</h2>
+            <h2 className="border-b border-line px-4 py-4 text-sm font-medium">Source detail</h2>
             <div className="space-y-4 p-4">
               {drawing?.demo_available && !rows.some((row) => row.source === "demo") && (
-                <button className="control w-full" disabled={Boolean(extracting) || busy} onClick={() => void loadDemo()}>
+                <button className="control w-full" disabled={Boolean(extracting) || busy || runActive} onClick={() => void loadDemo()}>
                   {extracting === "demo" ? "Loading…" : "Load offline example"}
                 </button>
               )}
               {page ? (
                 <>
-                  <p className="text-sm text-body">{page.regions.length} regions · {page.has_embedded_text ? "Embedded text found" : "No embedded text found"}</p>
-                  <div className="flex max-h-44 flex-wrap gap-1.5 overflow-auto p-1">
-                    {page.regions.map((_, index) => (
-                      <button key={index} className={`control min-w-10 font-mono ${regionIndex === index ? "border-accent text-accent" : ""}`}
-                        aria-label={`Region ${index + 1}`} aria-pressed={regionIndex === index}
-                        onClick={() => { setFailedImage(""); setSelected(undefined); setRegionIndex(regionIndex === index ? undefined : index); }}>
-                        {index + 1}
-                      </button>
-                    ))}
-                  </div>
                   {region && (failedImage === regionUrl
                     ? <p role="alert" className="text-sm text-body">The region could not be loaded.</p>
                     : <DrawingViewport key={regionUrl} src={regionUrl} alt={`Detail of region ${regionIndex! + 1}`} label="crop" onError={() => setFailedImage(regionUrl)} />)}
-                  {region ? (
-                    <>
-                      {extractionError?.url === regionUrl && <div role="alert" className="feedback-in rounded-md border border-danger/25 bg-danger/5 p-3 text-sm text-danger">
-                        <p className="font-medium">Extraction failed</p>
-                        <p className="mt-1">{extractionError.message}</p>
-                        {drawing?.demo_available && !rows.some((row) => row.source === "demo") &&
-                          <button className="mt-2 underline" onClick={() => void loadDemo()}>Use offline example</button>}
-                      </div>}
-                      {!result && <button className="primary inline-flex w-full items-center justify-center gap-2" disabled={Boolean(extracting) || busy || failedImage === regionUrl} onClick={() => void extract()}>
-                        {extracting === regionUrl && <Spinner />}
-                        {extracting === regionUrl ? "Extracting…" : extractionError?.url === regionUrl ? "Retry extraction" : "Extract instruments"}
-                      </button>}
-                      {result && <section aria-label="Extracted instruments" className="space-y-2 border-t border-line pt-3">
-                        <p role="status" className="text-sm font-medium">{result.instruments.length ? `${result.instruments.length} instrument(s) found` : "No complete instrument tags found"}</p>
-                        {result.instruments.length > 0 && <p className="text-xs text-body">Check the detected tags in Instrument review.</p>}
-                        {(result.usage.input_tokens !== undefined || result.usage.output_tokens !== undefined) &&
-                          <p className="text-xs text-body">Tokens · {result.usage.input_tokens ?? "—"} in / {result.usage.output_tokens ?? "—"} out</p>}
-                      </section>}
-                    </>
-                  ) : <p className="text-xs text-body">Select a region to inspect and extract its instruments.</p>}
+                  {!region && <p className="text-sm text-body">Select an instrument or failed area to inspect its source.</p>}
                 </>
-              ) : <p className="text-sm text-body">Upload a drawing to see its regions.</p>}
+              ) : <p className="text-sm text-body">Upload a drawing to inspect its source.</p>}
             </div>
           </aside>
         </div>

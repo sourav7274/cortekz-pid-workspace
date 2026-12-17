@@ -1,6 +1,6 @@
 # Cortekz Drawing Workspace
 
-Upload a P&ID to render its sheets and inspect overlapping crops. Extract instruments from a selected region with the Cortekz gateway, then locate, correct, approve, or reject the results before exporting an Excel list. Whole-sheet extraction is pending.
+Upload a P&ID and analyze all sheets with the Cortekz gateway. Locate, correct, approve, or reject the results before exporting an Excel list.
 
 ## Start
 
@@ -39,15 +39,19 @@ For frontend development, run `npm.cmd --prefix frontend run dev` in a second te
 
 ## Try a drawing
 
-Upload the assessment PDF or a PDF, PNG or JPEG of up to 20 MB. PDF uploads support up to 10 pages. Select a sheet and click a region to see its position and crop. The API returns normalized region coordinates as `[left, top, right, bottom]` measured from the top-left of the displayed sheet. Use `/docs` for the API contract.
+Upload the assessment PDF or a PDF, PNG or JPEG of up to 20 MB. PDF uploads support up to 10 pages. The API returns normalized coordinates as `[left, top, right, bottom]` measured from the top-left of the displayed sheet. Use `/docs` for the API contract.
 
-## Extract instruments from a region
+## Analyze a drawing
 
 Copy `backend/.env.example` to `backend/.env` and enter the gateway base URL and key from the assessment email. Leave off `/v1/messages` from the URL. Use the model ID from the email if it differs from the example. Restart FastAPI or recreate the Compose service after changing the file. The key is loaded on the server and `backend/.env` is Git-ignored.
 
-Upload the assessment drawing, select region 12, and click **Extract instruments**. Selecting a returned tag highlights its estimated location on the sheet. Verify the label and box against the drawing. The workspace keeps results until the page is refreshed or a new drawing is uploaded.
+Click **Analyze drawing** after uploading. The app checks all sheets, skips completely white areas, and adds detections to the review list as requests finish. Select a tag to verify its source. Partial runs preserve usable results and offer a retry for failed and unprocessed areas. Cancel stops new requests and lets requests already sent finish.
 
-Only the selected crop is sent to the gateway when you click the button. Previewing and selecting regions run locally.
+Analysis diagnostics show completed request token usage and gateway spending when available. Set `CORTEKZ_ANALYSIS_WORKERS` and `CORTEKZ_ANALYSIS_MAX_REQUESTS` to adjust concurrency and the per-run request cap. The gateway enforces the actual monetary budget. Run the backend with one server worker. Analysis state is currently in memory and review state lives in the browser session.
+
+## Run tests
+
+Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t backend` from the repository root. The tests fake the gateway and use no API credits. They cover reply parsing, skipped blank areas, retries, failed-area reruns, cancellation, request caps and budget checks.
 
 ## Review and export offline
 

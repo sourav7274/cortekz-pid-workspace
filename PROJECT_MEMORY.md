@@ -24,3 +24,11 @@ Discussion notes, 17 December 2026. These are plans unless marked implemented.
 ## Current baseline
 
 The app already stores normalized sheet boxes in review rows, highlights selected rows, merges overlapping same-tag detections, and exports XLSX. The offline fixture uses hand-checked boxes. Live gateway accuracy and cost, persistence across refresh, full-sheet orchestration and the planned workspace interactions still need work.
+
+## Phase 1 benchmark (17 December 2026, assessment drawing, claude-sonnet-5-5)
+
+- First live full run: 10 of 35 areas failed because Claude sometimes wrote prose before the JSON. Fixed with structured outputs (`output_config.format` JSON schema; forced `tool_choice` is rejected on Sonnet 5.5), a tolerant parser, per-entry validation and retryable parse failures.
+- After the fix: 35 of 35 areas completed, 0 failures, 0 dropped entries, 170 s with 3 workers, 89,614 input / 4,265 output tokens, gateway spend change $0.22. 65 unique tags.
+- Visual check: every circular instrument bubble boxed correctly. Misses: about 5 of 13 interlock diamonds (`I-<loop>`), one read as a bare `30102`; tagged valves SDV-30101 and SDV-30112 (SDV-30122, LV-30111, LV-30121 caught).
+- False positives: tag references in the nozzle table text (3 of 10 rows this run). These inflate occurrence counts.
+- Phase 6 inputs: tell the prompt to ignore tags in tables, notes and legends; define interlocks and tagged valves as in scope; filter bare-number tags. Re-run the full benchmark after each prompt change (~$0.22).

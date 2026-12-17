@@ -17,26 +17,80 @@ If no complete tags are visible, return {"instruments":[]}."""
 
 
 class GatewayError(RuntimeError):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, *, retryable: bool = False, stop_run: bool = False):
         super().__init__(message)
         self.status = status
+        self.retryable = retryable
+        self.stop_run = stop_run
 
 
 class Instrument(BaseModel):
     tag: str = Field(min_length=1, max_length=80)
     bbox: tuple[float, float, float, float]
 
+    @field_validator("tag")
+    @classmethod
+    def clean_tag(cls, tag):
+        tag = tag.strip()
+        if not tag:
+            raise ValueError("Empty tag.")
+        return tag
+
     @field_validator("bbox")
     @classmethod
     def check_box(cls, box):
-        left, top, right, bottom = box
-        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
-            raise ValueError("Box is outside the crop or empty.")
-        return box
+        # Boxes often overshoot the crop edge slightly; clamp small overshoots.
+        if any(value < -0.05 or value > 1.05 for value in box):
+            raise ValueError("Box is outside the crop.")
+        left, top, right, bottom = (min(1.0, max(0.0, value)) for value in box)
+        if not (left < right and top < bottom):
+            raise ValueError("Box is empty.")
+        return left, top, right, bottom
 
 
-class RegionExtraction(BaseModel):
-    instruments: list[Instrument]
+# Enforced by the API through structured outputs.
+OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "instruments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "tag": {"type": "string"},
+                    "bbox": {"type": "array", "items": {"type": "number"}},
+                },
+                "required": ["tag", "bbox"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["instruments"],
+    "additionalProperties": False,
+}
+
+
+def parse_reply(text: str) -> tuple[list[Instrument], int]:
+    """Return valid instruments and the number of entries dropped."""
+    text = text.strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        # Fallback for replies with prose or code fences around the JSON.
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("No JSON object in reply.") from None
+        data = json.loads(text[start:end + 1])
+    items = data["instruments"]
+    if not isinstance(items, list):
+        raise ValueError("Instruments is not a list.")
+    valid = []
+    for item in items:
+        try:
+            valid.append(Instrument.model_validate(item))
+        except ValueError:
+            pass
+    return valid, len(items) - len(valid)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -57,7 +111,8 @@ def extract_instruments(image: bytes, region: list[float], settings: tuple[str, 
     base_url, key, model = settings
     payload = {
         "model": model,
-        "max_tokens": 2048,
+        "max_tokens": 8192,
+        "output_config": {"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
         "messages": [{"role": "user", "content": [
             {"type": "image", "source": {
                 "type": "base64", "media_type": "image/png",
@@ -80,23 +135,24 @@ def extract_instruments(image: bytes, region: list[float], settings: tuple[str, 
             403: "The gateway denied access. Check your API key and model.",
             429: "The gateway rate limit or budget was reached.",
         }.get(exc.code, f"The gateway returned HTTP {exc.code}. Check the gateway URL and model.")
-        raise GatewayError(502, detail) from exc
+        retryable = exc.code in {408, 500, 502, 503, 504}
+        raise GatewayError(502, detail, retryable=retryable, stop_run=not retryable) from exc
     except (TimeoutError, URLError):
-        raise GatewayError(502, "Could not reach the gateway or the request timed out.") from None
+        raise GatewayError(502, "Could not reach the gateway or the request timed out.", retryable=True) from None
     except (ValueError, UnicodeError) as exc:
         raise GatewayError(502, "The gateway URL or response is invalid.") from exc
 
     try:
         if message.get("stop_reason") in {"max_tokens", "refusal"}:
             raise ValueError("Incomplete extraction.")
-        text = "".join(block["text"] for block in message["content"] if block["type"] == "text").strip()
-        if text.startswith("```") and text.endswith("```"):
-            text = text.split("\n", 1)[1].removesuffix("```").strip()
-        result = RegionExtraction.model_validate_json(text)
+        text = "".join(block["text"] for block in message["content"] if block["type"] == "text")
+        instruments, dropped = parse_reply(text)
         usage = message.get("usage") or {}
         token_usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if type(usage.get(key)) is int}
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
-        raise GatewayError(502, "Claude did not return a valid instrument list. Try the region again.") from exc
+        raise GatewayError(
+            502, "Claude did not return a valid instrument list. Try the region again.", retryable=True,
+        ) from exc
 
     left, top, right, bottom = region
     return {
@@ -108,6 +164,7 @@ def extract_instruments(image: bytes, region: list[float], settings: tuple[str, 
                 left + instrument.bbox[2] * (right - left),
                 top + instrument.bbox[3] * (bottom - top),
             ],
-        } for instrument in result.instruments],
+        } for instrument in instruments],
         "usage": token_usage,
+        "dropped": dropped,
     }

@@ -67,6 +67,10 @@ def describe_page(page: pymupdf.Page) -> dict:
 
 
 def render(page: pymupdf.Page, region: list[float] | None = None) -> bytes:
+    return render_pixmap(page, region).tobytes("png")
+
+
+def render_pixmap(page: pymupdf.Page, region: list[float] | None = None) -> pymupdf.Pixmap:
     bounds = page.rect
     target = PREVIEW_SIZE
     if region is not None:
@@ -77,4 +81,4 @@ def render(page: pymupdf.Page, region: list[float] | None = None) -> bytes:
         )
         target = TILE_SIZE
     scale = target / max(bounds.width, bounds.height)
-    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=bounds).tobytes("png")
+    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=bounds)
