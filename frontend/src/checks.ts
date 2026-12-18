@@ -2,6 +2,7 @@
 // the drawing's tables. Plain rules, no AI. Each finding points at a place on the sheet.
 import { groupRows, normalizedTag } from "./instruments";
 import { counted, located, type Box, type ReviewRow, type TableEntry } from "./review";
+import { groupListed, isOpen, oddLines, partsOf, unlistedNozzles, type Nozzle } from "./lines";
 import { checkTag, isPlaceholder, loopOf, tagLetters } from "./tags";
 
 export type Severity = "problem" | "check" | "info";
@@ -108,7 +109,7 @@ export function drawingChecks(all: ReviewRow[], read: PlacedEntry[]): CheckGroup
     "A table names an instrument that isn't in the register. Either the drawing is missing it or the analysis did.");
   const dropped = group("table-rejected", "check", "In a table, but you rejected it",
     "A table on the drawing names this instrument. If you rejected it by mistake, restore it in the list.");
-  const nozzle = group("table-nozzle", "problem", "Table and drawing disagree",
+  const nozzle = group("table-nozzle", "check", "Table and drawing disagree",
     "The table gives a different nozzle or service from what is drawn.");
   const tagItems = new Map<string, Set<string>>();
   for (const entry of entries) {
@@ -124,7 +125,7 @@ export function drawingChecks(all: ReviewRow[], read: PlacedEntry[]): CheckGroup
     if (service && PROCESS.has(item.code[0]) && service !== item.code[0]) {
       nozzle(`service|${entry.item}|${key}`, `${label} under “${entry.text}”, but ${item.code} measures something else.`, [item], place);
     }
-    const drawn = item.rows.map((row) => row.connected_to ?? "").find((value) => /^[A-Z]{1,2}\d{1,3}(?![\w-]*\d{3})/.test(value));
+    const drawn = item.rows.map((row) => row.connected_to ?? "").find((value) => /^(?!MW|MH)[A-Z]{1,2}\d{1,3}(?![\w-]*\d{3})/.test(value)); // a manway is never an instrument's nozzle
     if (entry.item && drawn) {
       const a = normalizedTag(drawn), b = normalizedTag(entry.item);
       if (!a.startsWith(b) && !b.startsWith(a)) nozzle(`item|${entry.item}|${key}`, `${label}, but it is drawn at ${drawn}.`, [item], place);
@@ -208,6 +209,58 @@ export function drawingChecks(all: ReviewRow[], read: PlacedEntry[]): CheckGroup
   for (const code of new Set(unknown.map((item) => item.code))) {
     const items = unknown.filter((item) => item.code === code);
     odd(code, items.length > 3 ? `${code}: ${items.length} tags, e.g. ${items[0].tag}.` : `${items.map((item) => item.tag).join(", ")}.`, items);
+  }
+  return groups.filter((value) => value.findings.length);
+}
+
+/** Checks on the line list and the equipment list. Same idea: compare the drawing with itself. */
+export function listChecks(all: ReviewRow[], nozzles: Map<string, { listed: Nozzle[]; drawn: Nozzle[] }>): CheckGroup[] {
+  const groups: CheckGroup[] = [];
+  const group = (key: string, severity: Severity, title: string, why: string) => {
+    const value: CheckGroup = { key, severity, title, why, findings: [] };
+    groups.push(value);
+    return (id: string, text: string, rows: ReviewRow[], place?: Finding["place"]) =>
+      value.findings.push({ id: `${key}:${id}`, text, tags: [...new Set(rows.map((row) => row.tag))], rows: rows.map((row) => row.id), place });
+  };
+  const live = all.filter((row) => row.status !== "rejected");
+  const lines = groupListed(live.filter((row) => row.kind === "line"), "line").map((item) => ({ ...item, parts: partsOf(item.occurrences[0]) }));
+
+  const odd = group("line-odd", "check", "Line number has a missing or odd part",
+    "Compared with the other line numbers on this drawing. Either the drawing is wrong or it was misread.");
+  const problems = oddLines(lines.flatMap((item) => item.occurrences));
+  for (const item of lines) if (problems.has(item.key)) odd(item.key, `${item.tag}: ${problems.get(item.key)!.join("; ")}.`, item.occurrences);
+
+  const differs = group("line-differs", "check", "Same line number, different details",
+    "One pipe normally keeps its size, fluid and spec. A reducer or a spec break can explain a difference.");
+  const byNumber = new Map<string, typeof lines>();
+  for (const item of lines) {
+    if (!item.parts.number || isOpen(item.parts.number)) continue;
+    const key = normalizedTag(`${item.parts.area}|${item.parts.number}`);
+    byNumber.set(key, [...(byNumber.get(key) ?? []), item]);
+  }
+  for (const [key, items] of byNumber) {
+    if (items.length > 1) differs(key, `${items[0].parts.number} is printed as ${items.map((item) => item.tag).join(" and ")}.`, items.flatMap((item) => item.occurrences));
+  }
+
+  const unlisted = group("nozzle-unlisted", "check", "Nozzle drawn but not in the nozzle list", "The equipment has a nozzle list, and this one isn't on it.");
+  for (const item of groupListed(live.filter((row) => row.kind === "equipment"), "equipment")) {
+    const entry = nozzles.get(item.key);
+    for (const nozzle of entry ? unlistedNozzles(entry) : []) {
+      unlisted(`${item.key}|${normalizedTag(nozzle.tag)}`, `${nozzle.tag} on ${item.tag} isn't in its nozzle list.`, [], { page: nozzle.page, bbox: nozzle.bbox });
+    }
+  }
+
+  const open = group("line-open", "info", "Pipe size still open", "The drawing leaves these sizes to be decided.");
+  const unsized = lines.filter((item) => isOpen(item.parts.size));
+  if (unsized.length) open("size", `${unsized.length} ${unsized.length === 1 ? "line has" : "lines have"} no size yet: ${unsized.map((item) => item.tag).join(", ")}.`, unsized.flatMap((item) => item.occurrences));
+
+  // Gaps say something only when the numbers mostly run on.
+  const numbers = [...new Set(lines.map((item) => item.parts.number).filter((value) => /^\d+$/.test(value)).map(Number))].sort((a, b) => a - b);
+  const span = numbers.length ? numbers[numbers.length - 1] - numbers[0] + 1 : 0;
+  if (numbers.length >= 8 && span > numbers.length && span <= numbers.length * 1.5) {
+    const missing = Array.from({ length: span }, (_, index) => numbers[0] + index).filter((value) => !numbers.includes(value));
+    group("line-gaps", "info", "Gaps in the line numbers", "These may be on another sheet, deleted, or belong to a pipe here whose number isn't printed.")(
+      "gaps", `Between ${numbers[0]} and ${numbers.at(-1)}, not on this drawing: ${missing.join(", ")}.`, []);
   }
   return groups.filter((value) => value.findings.length);
 }

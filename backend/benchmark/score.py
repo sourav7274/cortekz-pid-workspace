@@ -49,6 +49,11 @@ def near(a, b) -> bool:
     return abs(ax - bx) <= size / 2 and abs(ay - by) <= size / 2
 
 
+def cut_interlock(item) -> bool:
+    """cutInterlock in frontend/src/review.ts: an I- tag read off a diamond in a square."""
+    return re.match(r"I-?\d+$", item["tag"], re.IGNORECASE) is not None and item.get("symbol") == "diamond_in_square"
+
+
 def merged(run: dict) -> list[dict]:
     """Detections merged across overlapping areas, as the workspace does."""
     rows: list[dict] = []
@@ -57,8 +62,11 @@ def merged(run: dict) -> list[dict]:
             match = next((row for row in rows if row["page"] == tile["page"] and normalized(row["tag"]) == normalized(item["tag"])
                           and same_symbol(row["bbox"], item["bbox"])), None)
             if match is None:
-                rows.append({"tag": item["tag"], "bbox": item["bbox"], "page": tile["page"]})
-    return rows
+                rows.append({"tag": item["tag"], "bbox": item["bbox"], "page": tile["page"], "symbol": item.get("symbol")})
+    number = lambda row: re.sub(r"\D", "", row["tag"])
+    return [row for row in rows if not (cut_interlock(row) and any(
+        other["page"] == row["page"] and not cut_interlock(other) and number(other) == number(row)
+        and same_symbol(other["bbox"], row["bbox"]) for other in rows))]
 
 
 def score(run: dict, reference: list[dict]) -> dict:

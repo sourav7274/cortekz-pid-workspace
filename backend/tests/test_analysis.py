@@ -1,4 +1,5 @@
 """Offline tests for whole-drawing analysis. The gateway is faked; no API credits are used."""
+import json
 import tempfile
 import time
 import unittest
@@ -11,7 +12,7 @@ import pymupdf
 
 from app import analysis
 from app.drawings import describe_page
-from app.extraction import GatewayError, parse_reply
+from app.extraction import GatewayError, parse_lists, parse_reply
 
 
 def make_drawing(folder: Path) -> list:
@@ -44,6 +45,19 @@ class ParseReplyTests(unittest.TestCase):
         items, dropped = parse_reply('{"instruments":[{"tag":"LT-1","bbox":[0.1,0.1,0.2,0.2]}]}')
         self.assertEqual([i.tag for i in items], ["LT-1"])
         self.assertEqual(dropped, 0)
+
+    def test_lines_equipment_and_nozzles(self):
+        box = [0.1, 0.1, 0.2, 0.2]
+        reply = {"instruments": [], "lines": [{"tag": tag, "bbox": box} for tag in (
+                     '3"-PT-20-30102-BC01', 'TBA-VF-20-30106-AC01', '4"-VQ-5069', "HYSYS-PID-20HA301", "20-PIT-1001", '3/4"')],
+                 "equipment": [{"tag": "20VA301", "bbox": box, "description": "HP SEPARATOR", "place": "table"}, {"tag": "BAFFLE", "bbox": box}],
+                 "nozzles": [{"tag": "N1", "bbox": box, "equipment": "20VA301", "size": '28"', "service": "INLET"}, {"tag": "N2"}]}
+        lists = parse_lists(json.dumps(reply))
+        self.assertEqual([item.tag for item in lists["lines"]], ['3"-PT-20-30102-BC01', 'TBA-VF-20-30106-AC01', '4"-VQ-5069'])
+        self.assertEqual([(item.tag, item.place) for item in lists["equipment"]], [("20VA301", "table")])
+        self.assertEqual([item.service for item in lists["nozzles"]], ["INLET"])
+        # A reply without the lists still gives its instruments.
+        self.assertEqual(parse_lists('{"instruments":[]}'), {"lines": [], "equipment": [], "nozzles": []})
 
     def test_prose_and_code_fence_around_json(self):
         text = 'The symbols are:\n- ZSL → circle\n```json\n{"instruments":[{"tag":"ZSL-30104","bbox":[0.05,0.7,0.14,0.8]}]}\n```'

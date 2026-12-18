@@ -1,3 +1,5 @@
+import type { LineParts } from "./lines";
+
 export type Box = [number, number, number, number];
 /** The drawn shape, which says where an instrument is mounted (see mounting in tags.ts). */
 export type SymbolShape = "circle" | "circle_line" | "circle_in_square" | "diamond_in_square" | "diamond" | "valve" | "other";
@@ -6,8 +8,18 @@ export type Details = { symbol?: SymbolShape | null; connected_to?: string; note
 export type Detection = { tag: string; bbox: Box } & Details;
 /** A nozzle list (or similar) row that names an instrument. */
 export type TableEntry = { item: string; tag: string; text: string; table: string; bbox: Box };
+/** A pipe line number, or a piece of equipment by its tag, as found in one place. */
+export type ListedItem = { tag: string; bbox: Box; description?: string; place?: "drawn" | "table" };
+export type Kind = "line" | "equipment";
 export type ReviewRow = {
   id: string;
+  /** Pipes and equipment are reviewed like instruments, in lists of their own. Absent: an instrument. */
+  kind?: Kind | null;
+  /** The engineer's own split of a line number, when the automatic one was wrong. */
+  parts?: LineParts | null;
+  /** Equipment: name, and nozzles once the engineer edited them. */
+  description?: string;
+  nozzles?: string;
   tag: string;
   /** Null for an instrument the engineer added without marking it on the drawing. */
   bbox: Box | null;
@@ -53,6 +65,50 @@ function sameSymbol(a: Box, b: Box) {
   return overlap(a, b) >= 0.5 || intersection(a, b) >= 0.7 * Math.min(area(a), area(b));
 }
 
+/** The same text read twice: its box is thin, so a small shift leaves no overlap at all. */
+function sameText(a: Box, b: Box, slack = 0.006) {
+  return Math.max(a[0], b[0]) - Math.min(a[2], b[2]) < slack && Math.max(a[1], b[1]) - Math.min(a[3], b[3]) < slack;
+}
+
+/**
+ * Add the pipe lines or equipment one area read. The same text at the same place is one location. A
+ * line number that is part of another at that place was cut by the edge of its area: the full one stays.
+ */
+export function mergeListed(rows: ReviewRow[], items: ListedItem[], kind: Kind, page: number, region: number): ReviewRow[] {
+  const merged = [...rows];
+  for (const item of items) {
+    const tag = normalizedTag(item.tag);
+    let partial = -1, skip = false;
+    const match = merged.findIndex((row, index) => {
+      if (row.kind !== kind || row.page !== page || !row.bbox || !sameText(row.bbox, item.bbox)) return false;
+      const other = normalizedTag(row.original_tag);
+      if (other === tag) return true;
+      if (kind === "line" && sameSymbol(row.bbox, item.bbox)) {
+        if (other.includes(tag)) skip = true;
+        else if (tag.includes(other) && row.status === "pending" && row.tag === row.original_tag) partial = index;
+      }
+      return false;
+    });
+    if (match !== -1) {
+      const row = merged[match];
+      const description = row.details_edited ? row.description : row.description || item.description;
+      if (!row.regions.includes(region) || (description || "") !== (row.description || "")) {
+        merged[match] = { ...row, description, regions: [...new Set([...row.regions, region])].sort((a, b) => a - b) };
+      }
+    } else if (skip) {
+      continue;
+    } else if (partial !== -1) {
+      merged[partial] = { ...merged[partial], tag: item.tag, original_tag: item.tag, bbox: item.bbox, regions: [region] };
+    } else {
+      merged.push({
+        id: `live-${page}-${region}-${randomId()}`, kind, tag: item.tag, original_tag: item.tag, bbox: item.bbox, page,
+        regions: [region], source: "live", status: "pending", description: item.description || "", in_table: item.place === "table" ? true : undefined,
+      });
+    }
+  }
+  return merged;
+}
+
 /** Combine two reads of one symbol. A signal line across a plain bubble can pass for a divider,
  * so any read without the line wins. */
 function mergeDetails(row: ReviewRow, next: Details): Details {
@@ -65,6 +121,13 @@ function mergeDetails(row: ReviewRow, next: Details): Details {
   };
 }
 
+/**
+ * An interlock is a plain diamond. "I-30101" read off a diamond in a square is another tag whose
+ * letters were cut by the edge of the area, so a different reading with the same number wins.
+ */
+const cutInterlock = (item: Detection | ReviewRow) => /^I-?\d+$/i.test(item.tag) && item.symbol === "diamond_in_square";
+const sameNumber = (a: string, b: string) => normalizedTag(a) !== normalizedTag(b) && a.replace(/\D/g, "") === b.replace(/\D/g, "");
+
 export function mergeDetections(
   rows: ReviewRow[], detections: Detection[], page: number, region: number, source: ReviewRow["source"],
 ): ReviewRow[] {
@@ -74,10 +137,15 @@ export function mergeDetections(
     // The same symbol seen twice (overlapping areas, or the offline example and
     // a live run) is one location, whichever source found it first.
     const match = merged.findIndex((row) =>
-      row.page === page && row.bbox !== null && normalizedTag(row.original_tag) === tag &&
+      !row.kind && row.page === page && row.bbox !== null && normalizedTag(row.original_tag) === tag &&
       sameSymbol(row.bbox, detection.bbox),
     );
-    if (match === -1) {
+    const rival = match === -1 ? merged.findIndex((row) => !row.kind && row.page === page && row.bbox !== null &&
+      sameSymbol(row.bbox, detection.bbox) && sameNumber(row.original_tag, detection.tag) && cutInterlock(row) !== cutInterlock(detection)) : -1;
+    if (rival !== -1 && cutInterlock(detection)) continue;
+    if (rival !== -1 && merged[rival].status === "pending" && merged[rival].tag === merged[rival].original_tag) {
+      merged[rival] = { ...merged[rival], ...detection, original_tag: detection.tag, regions: [region] };
+    } else if (match === -1) {
       merged.push({
         ...detection, id: `${source}-${page}-${region}-${randomId()}`,
         original_tag: detection.tag, page, regions: [region], source, status: "pending",
@@ -109,7 +177,7 @@ function withDetails(row: ReviewRow, next: Details): ReviewRow {
 /** Fill in details a saved review lacks from the analysis it was made with. Never adds a row. */
 export function fillDetails(rows: ReviewRow[], detections: Detection[], page: number): ReviewRow[] {
   return rows.map((row) => {
-    if (row.page !== page || !located(row)) return row;
+    if (row.kind || row.page !== page || !located(row)) return row;
     return detections.reduce<ReviewRow>((filled, detection) =>
       normalizedTag(detection.tag) === normalizedTag(row.original_tag) && sameSymbol(row.bbox, detection.bbox)
         ? withDetails(filled, detection) : filled, row);
@@ -156,7 +224,7 @@ export const weak = (value: { seen: number; of: number } | null) => value !== nu
 /** Mark locations that sit on a table row naming the same tag, unless the engineer decided. Same array if none. */
 export function markTableRows(rows: ReviewRow[], entries: (TableEntry & { page: number })[]): ReviewRow[] {
   const onTable = (row: ReviewRow) => {
-    if (!row.bbox || row.source === "manual" || typeof row.in_table === "boolean") return false;
+    if (row.kind || !row.bbox || row.source === "manual" || typeof row.in_table === "boolean") return false;
     const x = (row.bbox[0] + row.bbox[2]) / 2, y = (row.bbox[1] + row.bbox[3]) / 2;
     return entries.some(({ page, tag, bbox }) => page === row.page && normalizedTag(tag) === normalizedTag(row.original_tag) &&
       x >= bbox[0] && x <= bbox[2] && y >= bbox[1] && y <= bbox[3]);

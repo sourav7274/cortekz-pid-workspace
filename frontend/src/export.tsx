@@ -12,10 +12,12 @@ export type ExportOptions = {
   coordinates: boolean;
   images: boolean;
   checks: boolean;
+  lines: boolean;
+  equipment: boolean;
 };
 
 const DEFAULTS: ExportOptions = {
-  statuses: ["approved", "pending"], pages: null, occurrences: true, summary: true, coordinates: true, images: false, checks: true,
+  statuses: ["approved", "pending"], pages: null, occurrences: true, summary: true, coordinates: true, images: false, checks: true, lines: true, equipment: true,
 };
 const STORAGE = "cortekz-export";
 const STATUS_TEXT: Record<Status, { label: string; hint: string }> = {
@@ -56,9 +58,11 @@ function Check({ checked, disabled, onChange, children, hint }: {
   );
 }
 
-export function ExportDialog({ open, rows, findings, pages, drawingName, busy, onExport, onClose }: {
+export function ExportDialog({ open, rows, lines, equipment, findings, pages, drawingName, busy, onExport, onClose }: {
   open: boolean;
   rows: ReviewRow[];
+  lines: ReviewRow[];
+  equipment: ReviewRow[];
   findings: number;
   pages: number[];
   drawingName: string;
@@ -83,6 +87,10 @@ export function ExportDialog({ open, rows, findings, pages, drawingName, busy, o
   for (const row of inPages) counts[row.status] += 1;
   const chosen = inPages.filter((row) => options.statuses.includes(row.status));
   const ids = new Set(chosen.map((row) => normalizedTag(row.tag))).size;
+  const listCount = (items: ReviewRow[]) => new Set(items.filter((row) => options.statuses.includes(row.status) &&
+    (!options.pages || options.pages.includes(row.page))).map((row) => normalizedTag(row.tag))).size;
+  const lineCount = listCount(lines), equipmentCount = listCount(equipment);
+  const something = chosen.length > 0 || (options.lines && lineCount > 0) || (options.equipment && equipmentCount > 0);
   const unlocated = chosen.filter((row) => !row.bbox).length;
   const marked = chosen.length - unlocated;
   const pendingIncluded = options.statuses.includes("pending") && counts.pending > 0;
@@ -103,7 +111,7 @@ export function ExportDialog({ open, rows, findings, pages, drawingName, busy, o
     <Modal open={open} labelledBy={`${id}-title`} onClose={onClose} width={760}>
       <form onSubmit={(event) => {
         event.preventDefault();
-        if (!chosen.length || busy || !base) return;
+        if (!something || busy || !base) return;
         try { localStorage.setItem(STORAGE, JSON.stringify({ ...options, pages: null })); } catch { /* storage unavailable */ }
         onExport(options, name);
       }}>
@@ -156,6 +164,10 @@ export function ExportDialog({ open, rows, findings, pages, drawingName, busy, o
             <Check checked={options.images && options.occurrences} disabled={!options.occurrences || marked === 0} onChange={(on) => set({ images: on })}
               hint={`A picture of each marked symbol as evidence${marked ? ` · ${marked} ${marked === 1 ? "image" : "images"}, larger file` : ""}`}>Symbol images</Check>
           </div>
+          <Check checked={options.lines && lineCount > 0} disabled={!lineCount} onChange={(on) => set({ lines: on })}
+            hint={lineCount ? `${lineCount} ${lineCount === 1 ? "line" : "lines"}: size, fluid, area, number, spec and where each is printed` : "No pipe lines match these choices"}>Line list</Check>
+          <Check checked={options.equipment && equipmentCount > 0} disabled={!equipmentCount} onChange={(on) => set({ equipment: on })}
+            hint={equipmentCount ? `${equipmentCount} ${equipmentCount === 1 ? "item" : "items"}: description, nozzles and where each is drawn` : "No equipment matches these choices"}>Equipment list</Check>
           <Check checked={options.checks && findings > 0} disabled={!findings} onChange={(on) => set({ checks: on })}
             hint={findings ? `${findings} ${findings === 1 ? "finding" : "findings"}, with dismissed ones marked` : "Nothing found on this drawing"}>Drawing checks</Check>
           <Check checked={options.summary} onChange={(on) => set({ summary: on })} hint="Totals by type, status and source, and analysis coverage">Summary</Check>
@@ -176,10 +188,10 @@ export function ExportDialog({ open, rows, findings, pages, drawingName, busy, o
         </div>
 
         <div className="mt-5 flex items-center justify-end gap-2">
-          {!chosen.length && <p className="mr-auto text-xs text-danger" role="alert">No rows match these choices.</p>}
+          {!something && <p className="mr-auto text-xs text-danger" role="alert">No rows match these choices.</p>}
           <button type="button" className="control" onClick={onClose}>Cancel</button>
-          <button type="submit" autoFocus className="primary" disabled={!chosen.length || busy || !base}>
-            {busy ? "Preparing…" : `Export ${chosen.length} ${chosen.length === 1 ? "occurrence" : "occurrences"}`}
+          <button type="submit" autoFocus className="primary" disabled={!something || busy || !base}>
+            {busy ? "Preparing…" : "Export workbook"}
           </button>
         </div>
       </form>

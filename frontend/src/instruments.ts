@@ -14,6 +14,8 @@ const TYPES: Record<string, Category> = {
   valve: { key: "valve", label: "Valve", color: "#a16207" },
   interlock: { key: "interlock", label: "Interlock", color: "#475569" },
   other: { key: "other", label: "Other", color: "#0891b2" },
+  line: { key: "line", label: "Pipe lines", color: "#0369a1" },
+  equipment: { key: "equipment", label: "Equipment", color: "#be123c" },
 };
 
 const STATUSES: Record<ReviewRow["status"], Category> = {
@@ -43,7 +45,7 @@ export function typeOf(tag: string): Category {
 }
 
 export function categoryOf(row: ReviewRow, mode: ColorMode): Category {
-  return mode === "type" ? typeOf(row.tag) : STATUSES[row.status];
+  return mode === "type" ? (row.kind ? TYPES[row.kind] : typeOf(row.tag)) : STATUSES[row.status];
 }
 
 export function categoryList(mode: ColorMode) {

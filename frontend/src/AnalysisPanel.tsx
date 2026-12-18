@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { Box, Detection, TableEntry } from "./review";
+import type { Nozzle } from "./lines";
+import type { Box, Detection, ListedItem, TableEntry } from "./review";
 
 export type AnalysisTile = {
   page: number;
@@ -7,7 +8,7 @@ export type AnalysisTile = {
   bbox: Box;
   status: "pending" | "completed" | "skipped" | "failed";
   error?: string;
-  result?: { instruments: Detection[]; table_entries?: TableEntry[]; dropped?: number; usage: { input_tokens?: number; output_tokens?: number } };
+  result?: { instruments: Detection[]; table_entries?: TableEntry[]; lines?: ListedItem[]; equipment?: ListedItem[]; nozzles?: Omit<Nozzle, "page">[]; dropped?: number; usage: { input_tokens?: number; output_tokens?: number } };
 };
 
 export type Analysis = {

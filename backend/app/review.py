@@ -42,7 +42,21 @@ def demo_detections(regions: list[list[float]]) -> dict:
 SOURCES = {"live": "Claude", "demo": "Manual demo fixture", "manual": "Engineer"}
 
 
+class LineParts(BaseModel):
+    """A pipe line number split up (frontend/src/lines.ts does the splitting)."""
+    size: str = Field(default="", max_length=80)
+    fluid: str = Field(default="", max_length=80)
+    area: str = Field(default="", max_length=80)
+    number: str = Field(default="", max_length=80)
+    spec: str = Field(default="", max_length=80)
+
+
 class ReviewRow(Instrument):
+    # Pipe lines and equipment are reviewed like instruments, in lists of their own.
+    kind: Literal["line", "equipment"] | None = None
+    parts: LineParts | None = None
+    description: str = Field(default="", max_length=300)
+    nozzles: str = Field(default="", max_length=4000)
     # Engineers may add an instrument they can't point to yet; it stays unlocated.
     bbox: tuple[float, float, float, float] | None = None
     original_tag: str = Field(min_length=1, max_length=80)

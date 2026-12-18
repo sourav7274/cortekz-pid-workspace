@@ -143,7 +143,8 @@ class Store:
 def summary(row: sqlite3.Row) -> dict:
     review = json.loads(row["review"]) if row["review"] else {}
     # Tags that are only printed in a table are not instruments on the drawing.
-    rows = [item for item in review.get("rows", []) if not item.get("in_table")]
+    # Pipe lines and equipment have lists of their own and are left out of these totals too.
+    rows = [item for item in review.get("rows", []) if not item.get("in_table") and not item.get("kind")]
     counts = {"pending": 0, "approved": 0, "rejected": 0}
     for item in rows:
         if item.get("status") in counts:

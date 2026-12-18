@@ -54,6 +54,24 @@ class WorkbookTests(unittest.TestCase):
         tables, _ = sheets(make_workbook([*ROWS, ROWS[3].model_copy(update={"in_table": True})]))
         self.assertEqual({line[0]: line for line in tables["Instruments"]}["PIT-30101"][7], 1)
 
+    def test_line_and_equipment_sheets(self):
+        parts = {"size": '2"', "fluid": "PT", "area": "20", "number": "30104", "spec": "BC01"}
+        extra = [row('2"-PT-20-30104-BC01', kind="line", parts=parts, bbox=(0.1, 0.5, 0.2, 0.52)),
+                 row('2"-PT-20-30104-BC01', kind="line", parts=parts, status="pending"),
+                 row('3"-PT-20-30102-BC01', kind="line", parts={**parts, "number": "30102"}, status="rejected"),
+                 row("20VA301", kind="equipment", description="HP SEPARATOR", in_table=True, nozzles='N1 28" INLET; N2'),
+                 row("20VA301", kind="equipment", description="HP SEPARATOR (3-phase)", nozzles='N1 28" INLET; N2')]
+        tables, _ = sheets(make_workbook([*ROWS, *extra]))
+        self.assertEqual(list(tables), ["Instruments", "Occurrences", "Lines", "Equipment", "Summary"])
+        self.assertEqual(len(tables["Lines"]), 2)  # the rejected one is left out
+        self.assertEqual(tables["Lines"][1][:6], ('2"-PT-20-30104-BC01', '2"', "PT", "20", "30104", "BC01"))
+        self.assertEqual(tables["Lines"][1][7:11], (2, "Sheet 1: 11% across, 12% down; Sheet 1: 15% across, 51% down", 1, 1))
+        self.assertEqual(tables["Equipment"][1][:4], ("20VA301", "HP SEPARATOR (3-phase)", 'N1 28" INLET\nN2', 2))
+        # Instrument totals are unchanged.
+        self.assertEqual(tables["Instruments"], sheets(make_workbook(ROWS))[0]["Instruments"])
+        tables, _ = sheets(make_workbook([*ROWS, *extra], ExportOptions(lines=False, equipment=False)))
+        self.assertEqual(list(tables), ["Instruments", "Occurrences", "Summary"])
+
     def test_status_and_sheet_choices(self):
         options = ExportOptions(statuses=["rejected"], occurrences=False, summary=False)
         tables, _ = sheets(make_workbook(ROWS, options))

@@ -68,4 +68,13 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - `circle_line` is unreliable when a signal line crosses a bubble, so T/E/G/valve and position codes always count as field-mounted unless the engineer says otherwise.
 - Conflicts also use containment now, unless one area reported both boxes (then it saw two symbols).
 - Placeholders such as FCV-XXX are kept. Checks live only in `frontend/src/checks.ts`; the export request carries them to Excel.
-- Phase 2 next: line list and equipment list.
+
+## Phase 8: line list and equipment list (18 December 2026)
+
+- Same request per area: the prompt and schema also ask for `lines`, `equipment` and `nozzles`. No separate pass; about $0.35 a run on the assessment sheet.
+- Lines and equipment are review rows with `kind` "line" or "equipment" (absent: instrument), so undo, saving and review rules are shared. Instrument totals, checks and history leave them out.
+- `frontend/src/lines.ts` splits line numbers, finds odd ones and collects nozzles; `ListPanel.tsx` shows both lists; `listChecks` in `checks.ts` adds the checks. An engineer's own split is kept in `parts`.
+- The same text at the same place merges even without box overlap (thin boxes). A line number contained in a longer one at that place was cut and is dropped.
+- An `I-` tag read off a diamond in a square is a cut SY tag: another reading with the same number wins (`cutInterlock`, mirrored in `benchmark/score.py`).
+- Results: assessment sheet 17 of 17 line numbers and 24 places, compared by eye by Claude, with TBA-VF-20-30122's spec read as "B" in both runs (flagged); 22 nozzles; instruments still 74 of 74 twice. Synthetic sheet pid269: 30 of 30 line numbers.
+- The 14" oil outlet (N4) on the assessment drawing has no line number printed.

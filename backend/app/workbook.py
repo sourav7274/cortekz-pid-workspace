@@ -1,4 +1,4 @@
-"""The Excel export: an instrument list, its occurrences and a summary."""
+"""The Excel export: instruments and their occurrences, pipe lines, equipment, drawing checks and a summary."""
 import re
 from collections import Counter
 from datetime import datetime
@@ -13,7 +13,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field, field_validator
 
-from .review import SOURCES, ReviewRow
+from .review import SOURCES, LineParts, ReviewRow
 from .tags import check, describe, letters, loop, mounting
 
 Status = Literal["pending", "approved", "rejected"]
@@ -32,6 +32,8 @@ class ExportOptions(BaseModel):
     summary: bool = True       # sheet with totals and analysis coverage
     coordinates: bool = True   # normalized boxes on the occurrences sheet
     images: bool = False       # a picture of each marked symbol
+    lines: bool = True         # sheet with the pipe lines, when there are any
+    equipment: bool = True     # sheet with the equipment, when there is any
     checks: bool = True        # sheet with the drawing checks, when there are any
 
     @field_validator("statuses")
@@ -85,9 +87,10 @@ def natural_key(text: str):
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text.upper())]
 
 
-def selected(rows: list[ReviewRow], options: ExportOptions) -> list[ReviewRow]:
+def selected(rows: list[ReviewRow], options: ExportOptions, kind: str | None = None) -> list[ReviewRow]:
+    """Rows of one list. Equipment named in a data table belongs to its list; an instrument there does not."""
     pages = set(options.pages) if options.pages else None
-    return [row for row in rows if not row.in_table and row.status in options.statuses and (pages is None or row.page in pages)]
+    return [row for row in rows if row.kind == kind and (kind or not row.in_table) and row.status in options.statuses and (pages is None or row.page in pages)]
 
 
 def position(row: ReviewRow):
@@ -217,6 +220,59 @@ def occurrence_sheet(sheet: Worksheet, groups, options: ExportOptions, document:
     return images
 
 
+def whereabouts(items: list[ReviewRow]) -> str:
+    """Where to look on the drawing, in words: "Sheet 1: 14% across, 47% down"."""
+    places = []
+    for row in items:
+        if row.bbox:
+            across, down = (row.bbox[0] + row.bbox[2]) / 2, (row.bbox[1] + row.bbox[3]) / 2
+            places.append(f"Sheet {row.page}: {across:.0%} across, {down:.0%} down" + (" (data table)" if row.in_table else ""))
+        else:
+            places.append(f"Sheet {row.page}: not marked")
+    return "; ".join(places)
+
+
+def listed(rows: list[ReviewRow]) -> list[tuple[str, list[ReviewRow]]]:
+    """Places per line number or equipment tag, drawn ones first."""
+    groups: dict[str, list[ReviewRow]] = {}
+    for row in rows:
+        groups.setdefault(normalized(row.tag), []).append(row)
+    return [(items[0].tag, sorted(items, key=lambda row: (bool(row.in_table), position(row)))) for items in groups.values()]
+
+
+def list_sheet(sheet: Worksheet, groups, statuses: list[str], columns: list[tuple[str, int]], details):
+    """A line or equipment list: the tag, its details, then where it is and how far the review got."""
+    shown = [status for status in ("approved", "pending", "rejected") if status in statuses]
+    sheet.append([*(name for name, _ in columns), "Places", "Where on the drawing", *(STATUS_LABELS[status] for status in shown), "Found by"])
+    style_header(sheet, 1, [*(width for _, width in columns), 9, 44, *([11] * len(shown)), 20])
+    for tag, items in groups:
+        counts = Counter(row.status for row in items)
+        sheet.append([tag, *details(items), len(items), whereabouts(items), *(counts[status] for status in shown),
+                      ", ".join(sorted({SOURCES[row.source] for row in items}))])
+        text(sheet, *range(1, len(columns) + 1), len(columns) + 2)
+        for cell in sheet[sheet.max_row]:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+    sheet.auto_filter.ref = f"A1:{get_column_letter(sheet.max_column)}{sheet.max_row}"
+
+
+def line_sheet(sheet: Worksheet, rows: list[ReviewRow], statuses: list[str]):
+    def details(items):
+        parts = items[0].parts or LineParts()
+        return [parts.size, parts.fluid, parts.area, parts.number, parts.spec, joined(getattr(row, "attention", "") for row in items)]
+    groups = sorted(listed(rows), key=lambda group: (natural_key((group[1][0].parts or LineParts()).number), natural_key(group[0])))
+    list_sheet(sheet, groups, statuses, [("Line number", 32), ("Size", 9), ("Fluid", 9), ("Area", 9), ("Number", 12), ("Spec", 14), ("Needs a look", 34)], details)
+
+
+def equipment_sheet(sheet: Worksheet, rows: list[ReviewRow], statuses: list[str]):
+    def details(items):
+        names = list(dict.fromkeys(row.description for row in items if row.description))
+        # "HP SEPARATOR" adds nothing next to "HP SEPARATOR (3-phase)".
+        names = [name for name in names if not any(name != other and name.upper() in other.upper() for other in names)]
+        return ["; ".join(names), joined(row.nozzles for row in items).replace("; ", "\n")]
+    list_sheet(sheet, sorted(listed(rows), key=lambda group: natural_key(group[0])), statuses,
+               [("Equipment", 18), ("Description", 34), ("Nozzles", 44)], details)
+
+
 SEVERITIES = {"problem": "Problem", "check": "Check", "info": "Info"}
 
 
@@ -231,7 +287,7 @@ def check_sheet(sheet: Worksheet, checks: list[CheckLine]):
     sheet.auto_filter.ref = f"A1:E{sheet.max_row}"
 
 
-def summary_sheet(sheet: Worksheet, rows: list[ReviewRow], groups, options: ExportOptions, context: dict, images: int):
+def summary_sheet(sheet: Worksheet, rows: list[ReviewRow], groups, options: ExportOptions, context: dict, images: int, totals: list[tuple[str, int]]):
     sheet.column_dimensions["A"].width = 26
     sheet.column_dimensions["B"].width = 40
     sheet.append([context.get("name") or "Drawing"])
@@ -244,6 +300,7 @@ def summary_sheet(sheet: Worksheet, rows: list[ReviewRow], groups, options: Expo
         ("Unique instrument IDs", len(groups)),
         ("Occurrences", len(rows)),
         ("Unlocated occurrences", sum(row.bbox is None for row in rows)),
+        *totals,
     ]
     if options.images:
         details.append(("Symbol images", images))
@@ -286,10 +343,16 @@ def make_workbook(rows: list[ReviewRow], options: ExportOptions | None = None,
     images = 0
     if options.occurrences:
         images = occurrence_sheet(workbook.create_sheet("Occurrences"), groups, options, document)
+    totals = []
+    for wanted, kind, title, fill in ((options.lines, "line", "Lines", line_sheet), (options.equipment, "equipment", "Equipment", equipment_sheet)):
+        items = selected(rows, options, kind)
+        if wanted and items:
+            fill(workbook.create_sheet(title), items, options.statuses)
+            totals.append(("Pipe lines" if kind == "line" else "Equipment items", len(listed(items))))
     if options.checks and checks:
         check_sheet(workbook.create_sheet("Drawing checks"), checks)
     if options.summary:
-        summary_sheet(workbook.create_sheet("Summary"), chosen, groups, options, context, images)
+        summary_sheet(workbook.create_sheet("Summary"), chosen, groups, options, context, images, totals)
     stream = BytesIO()
     workbook.save(stream)
     return stream.getvalue()

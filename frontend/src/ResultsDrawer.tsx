@@ -4,8 +4,12 @@ import { counted, weak, type ReviewRow, type SymbolShape } from "./review";
 import { MOUNTING, checkTag, describeCode, loopOf, mounting } from "./tags";
 
 export type Selection = { kind: "group"; key: string } | { kind: "tag"; key: string };
-type Update = Partial<Pick<ReviewRow, "tag" | "status" | "symbol" | "connected_to" | "note" | "details_edited" | "in_table">>;
-export type View = "instruments" | "checks";
+export type Update = Partial<Pick<ReviewRow, "tag" | "status" | "parts" | "description" | "nozzles" | "symbol" | "connected_to" | "note" | "details_edited" | "in_table">>;
+export type View = "instruments" | "lines" | "equipment" | "checks";
+const VIEWS: { key: View; label: string; title: string }[] = [
+  { key: "instruments", label: "Instruments", title: "Instruments" }, { key: "lines", label: "Lines", title: "Pipe lines" },
+  { key: "equipment", label: "Equipment", title: "Equipment" }, { key: "checks", label: "Checks", title: "Drawing checks" },
+];
 type Edit = { key: string; ids: string[]; value: string; label: string; details?: { symbol: SymbolShape | ""; connected_to: string; note: string }; before?: string };
 
 const MOUNTS: SymbolShape[] = ["circle", "circle_line", "circle_in_square", "diamond_in_square", "diamond"];
@@ -72,9 +76,12 @@ function Chevron({ open, label, onClick }: { open: boolean; label: string; onCli
 export function ResultsDrawer({
   rows, selection, focusedId, expanded, onToggle, onExpandAll, size, onResize, maxSize, layout, searchRef,
   onSelectGroup, onSelectTag, onSelectOccurrence, onUpdate, onDelete, onAddLocation, onPlace, onAddUnlocated, history, empty,
-  disputed, onResolve, onNextConflict, agreement, short, attention, connection, view, onView, checkCount, checks, onMessage,
+  disputed, onResolve, onNextConflict, agreement, short, attention, connection, view, onView, checkCount, checks, onMessage, listed, list,
 }: {
   rows: ReviewRow[];
+  /** Pipe lines and equipment, which have lists of their own. */
+  listed: { lines: ReviewRow[]; equipment: ReviewRow[] };
+  list: (view: "lines" | "equipment", query: string) => ReactNode;
   selection?: Selection;
   focusedId?: string;
   expanded: Set<string>;
@@ -302,7 +309,19 @@ export function ResultsDrawer({
     </div>
   );
 
-  const summary = (
+  const shown = view === "lines" || view === "equipment" ? listed[view] : undefined;
+  const live = shown?.filter((row) => row.status !== "rejected") ?? [];
+  const unique = (items: ReviewRow[]) => new Set(items.map((row) => normalizedTag(row.tag))).size;
+  const listKeys = [...new Set(shown?.map((row) => `tag:${normalizedTag(row.tag)}`))];
+  const openListed = live.filter((row) => row.status === "pending").length;
+  const tabCount = (key: View) => key === "checks" ? checkCount
+    : unique(key === "instruments" ? rows.filter(counted) : listed[key].filter((row) => row.status !== "rejected"));
+  const summary = view === "checks" ? null : shown ? (
+    <span className="text-xs text-body">
+      {unique(live)} unique · {live.length} {live.length === 1 ? "place" : "places"}
+      {openListed > 0 && ` · ${openListed} pending`}
+    </span>
+  ) : (
     <span className="text-xs text-body">
       {new Set(rows.filter(counted).map((row) => normalizedTag(row.tag))).size} unique · {countOf(rows)} occurrences
       {counts.pending > 0 && ` · ${counts.pending} pending`}
@@ -329,14 +348,14 @@ export function ResultsDrawer({
 
       <header className={`flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 ${side ? "py-2" : ""}`} style={{ minHeight: DRAWER_HEADER }}>
         <button className="flex items-baseline gap-2 text-left" onClick={toggle} aria-expanded={!collapsed}>
-          <h2 className="text-sm font-semibold">Instruments</h2>
+          <h2 className="text-sm font-semibold">{VIEWS.find((item) => item.key === view)!.title}</h2>
           {summary}
         </button>
         <div className="flex rounded-md bg-canvas p-0.5 text-xs" role="group" aria-label="Register view">
-          {(["instruments", "checks"] as const).map((item) => (
+          {VIEWS.map(({ key: item, label }) => (
             <button key={item} className={`rounded px-2 py-1 font-medium ${view === item ? "bg-surface shadow-sm" : "text-body"}`} aria-pressed={view === item}
               onClick={() => { onView(item); if (collapsed) onResize(restored); }}>
-              {item === "instruments" ? "List" : <>Checks{checkCount > 0 && <span className="ml-1 font-mono tabular-nums">{checkCount}</span>}</>}
+              {label}{tabCount(item) > 0 && <span className="ml-1 font-mono tabular-nums">{tabCount(item)}</span>}
             </button>
           ))}
         </div>
@@ -352,7 +371,7 @@ export function ResultsDrawer({
             ✓ No doubtful reads
           </span>
         )}
-        {disputed.size > 0 && (
+        {!shown && disputed.size > 0 && (
           <button className="pill bg-red-500/12 font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300"
             title="Symbols that overlapping areas read as different tags. Show the next one." onClick={onNextConflict}>
             {conflictCount(disputed)} {conflictCount(disputed) === 1 ? "conflict" : "conflicts"} · next ›
@@ -360,7 +379,7 @@ export function ResultsDrawer({
         )}
         <label hidden={view === "checks"} className={`relative min-w-40 flex-1 ${side ? "order-last basis-full" : "ml-auto sm:max-w-72"}`}>
           <span className="sr-only">Search instrument IDs</span>
-          <input ref={searchRef} className="control h-8 w-full py-0 pr-14 font-mono text-xs" placeholder="Search ID…" value={query}
+          <input ref={searchRef} className="control h-8 w-full py-0 pr-14 font-mono text-xs" placeholder={view === "lines" ? "Search line number…" : view === "equipment" ? "Search tag or name…" : "Search ID…"} value={query}
             onFocus={() => { if (collapsed) onResize(restored); }}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Escape") { setQuery(""); event.currentTarget.blur(); } }} />
@@ -375,9 +394,9 @@ export function ResultsDrawer({
           </button>
           <button className="mini-button text-danger" disabled={history.count < 2} title="Undo every change in this review" onClick={history.onUndoAll}>Undo all</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
-          <button className="mini-button" title="Add an instrument without marking it" onClick={onAddUnlocated}>+ Add{side ? "" : " instrument"}</button>
+          <button className="mini-button" title={`Add ${view === "lines" ? "a pipe line" : view === "equipment" ? "equipment" : "an instrument"} without marking it`} onClick={onAddUnlocated}>+ Add{side ? "" : view === "lines" ? " line" : view === "equipment" ? " equipment" : " instrument"}</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
-          <button className="mini-button" disabled={!groups.length || view === "checks"} onClick={() => onExpandAll(groups.map((group) => `group:${group.key}`))}>Expand all</button>
+          <button className="mini-button" disabled={view === "checks" || !(shown ? listKeys : groups).length} onClick={() => onExpandAll(shown ? listKeys : groups.map((group) => `group:${group.key}`))}>Expand all</button>
           <button className="mini-button" disabled={!expanded.size} onClick={() => onExpandAll(null)}>Collapse all</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
           <button className="tool-button" title={collapsed ? "Show register" : "Minimize register"} aria-label={collapsed ? "Show register" : "Minimize register"}
@@ -389,7 +408,7 @@ export function ResultsDrawer({
 
       {!collapsed && (
         <div ref={body} className="min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
-          {view === "checks" ? checks : rows.length === 0 ? empty : groups.length === 0 ? (
+          {view === "checks" ? checks : view !== "instruments" ? list(view, query) : rows.length === 0 ? empty : groups.length === 0 ? (
             <p className="p-6 text-sm text-body">No instrument IDs match “{query}”.</p>
           ) : (
             <table className={`w-full border-collapse text-left text-sm ${side ? "table-fixed" : ""}`}>

@@ -122,6 +122,15 @@ Analysis diagnostics show completed request token usage and gateway spending whe
 - **Only in a table:** a tag printed in the nozzle list is not a symbol, so the app labels that place **In a table** and leaves it out of the counts, the checks and the export. Open a tag's locations to set this yourself (▤), or to count the place as a symbol again (↺). Rejected locations are not counted either.
 - **Needs a look** shows only the doubtful rows: conflicts, unusual or cut-short tags, and symbols one area missed.
 
+## Pipe lines and equipment
+
+The same analysis fills two more lists, each with its own tab next to **Instruments**:
+
+- **Lines:** one row per pipe line number, split into size, fluid, area, number and spec. The split is done by plain rules in `frontend/src/lines.ts`, so it follows your edits; you can also correct a single part.
+- **Equipment:** one row per tag, with its description and nozzles. Sizes and services come from the nozzle list when the drawing has one.
+
+Both work like the instrument list: click a row to see its places, then approve, edit, reject or restore it. The highlights, the mark tool and **+ Add** follow the open tab. A drawing analyzed before these lists existed needs **Analyze again**; reviewed rows are kept.
+
 ## Drawing checks
 
 The **Checks** view lists likely mistakes. Click one to see the place; **Dismiss** is saved with the review. They are plain rules in `frontend/src/checks.ts` and use no API credits:
@@ -139,6 +148,7 @@ A finding is a question for the engineer, not proof of an error.
 
 - **Rows:** approved, pending and rejected. The default is everything except rejected; pending rows are flagged.
 - **Sheets** of a multi-sheet drawing.
+- **Lists:** **Lines** and **Equipment** sheets, one row per pipe or item, with where to find each on the drawing.
 - **Workbook:** the **Instruments** list (one row per ID with its loop, description, mounting, connection, notes, occurrence, marked and unlocated counts, sheets, review counts, source and any tag check) is always included. **Occurrences** lists every location, optionally with **box coordinates** and **symbol images** cropped from the drawing as evidence. **Drawing checks** lists the findings, with dismissed ones marked. **Summary** gives totals by type, status and source, and the analysis coverage.
 
 Your choices are remembered for the next export; the file name starts from the drawing name each time. The file type is fixed to Excel (`.xlsx`) for now.

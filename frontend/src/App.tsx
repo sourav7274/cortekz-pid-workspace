@@ -3,14 +3,16 @@ import { AnalysisCard, ConfirmDialog, analysisActive, analysisProgress, failedTi
 import { Canvas, type CanvasBox, type FocusRequest, type Tool } from "./Canvas";
 import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
-import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection, type View } from "./ResultsDrawer";
+import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection, type Update, type View } from "./ResultsDrawer";
 import { ChecksPanel } from "./ChecksPanel";
-import { connectionOf, cutOffTags, drawingChecks, uniqueEntries, type Finding } from "./checks";
+import { ListPanel } from "./ListPanel";
+import { nozzleText, nozzlesByEquipment, oddLines, partsOf } from "./lines";
+import { connectionOf, cutOffTags, drawingChecks, listChecks, uniqueEntries, type Finding } from "./checks";
 import { checkTag } from "./tags";
 import { AddUnlocatedDialog, MarkForm, tagOutcome } from "./manual";
 import { ExportDialog, type ExportOptions } from "./export";
 import {
-  agreement, applyChange, conflicts, diffRows, fillDetails, located, markTableRows, mergeDetections, newRowId, repairIds, weak, type Box, type Change, type Detection, type ReviewRow,
+  agreement, applyChange, conflicts, diffRows, fillDetails, located, markTableRows, mergeDetections, mergeListed, newRowId, repairIds, weak, type Box, type Change, type Detection, type Kind, type ReviewRow,
 } from "./review";
 import { DuplicateUpload, uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 import {
@@ -23,6 +25,9 @@ type Confirm = { kind: "stop" } | { kind: "reanalyze" } | { kind: "remove"; item
 /** A box marked on the drawing, waiting for its tag. */
 type Draft = { box: Box; page: number };
 const UNDO_LIMIT = 200;
+const KINDS: Partial<Record<View, Kind>> = { lines: "line", equipment: "equipment" };
+const viewOf = (row: ReviewRow): View => row.kind === "line" ? "lines" : row.kind === "equipment" ? "equipment" : "instruments";
+const ofKind = (rows: ReviewRow[], kind?: Kind) => rows.filter((row) => (row.kind ?? undefined) === kind);
 type SaveState = "idle" | "saving" | "saved" | "error";
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -129,6 +134,8 @@ export function App() {
   const [view, setView] = useState<View>("instruments");
   const [dismissed, setDismissed] = useState<Set<string>>(new Set()); // drawing checks the engineer closed
   const [finding, setFinding] = useState<Finding>(); // the check being shown on the drawing
+  /** Pipe lines or equipment when that list is on screen. Highlights, marking and adding follow it. */
+  const kind = KINDS[view];
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   // Read by undo and redo, which can run from a toast rendered earlier.
@@ -332,6 +339,7 @@ export function App() {
 
   function selectAdded(row: ReviewRow) {
     const key = normalizedTag(row.tag);
+    setView(viewOf(row));
     setSelection({ kind: "tag", key });
     setFocusedId(row.id);
     expand(`group:${tagPrefix(row.tag)}`, `tag:${key}`);
@@ -353,23 +361,24 @@ export function App() {
 
   function addMarked(tag: string) {
     if (!draft) return;
-    const outcome = tagOutcome(tag, rowsRef.current);
-    const existing = rowsRef.current.find((row) => normalizedTag(row.tag) === normalizedTag(tag));
+    const peers = ofKind(rowsRef.current, kind);
+    const outcome = tagOutcome(tag, peers, kind);
+    const existing = peers.find((row) => normalizedTag(row.tag) === normalizedTag(tag));
     const row: ReviewRow = {
-      id: newRowId(), tag: existing?.tag ?? tag, original_tag: tag, bbox: draft.box, page: draft.page,
+      id: newRowId(), kind, tag: existing?.tag ?? tag, original_tag: tag, bbox: draft.box, page: draft.page,
       regions: [], status: "approved", source: "manual",
     };
     commit(outcome?.existing ? `Added a location to ${row.tag}` : `Added ${row.tag}`, (current) => [...current, row],
-      { detail: "Mark another symbol, or press Esc to finish." });
+      { detail: "Mark another, or press Esc to finish." });
     selectAdded(row);
     setMarkTag(row.tag);
     setDraft(undefined);
   }
 
   function addUnlocated(tag: string, pageNumber: number) {
-    const existing = rowsRef.current.find((row) => normalizedTag(row.tag) === normalizedTag(tag));
+    const existing = ofKind(rowsRef.current, kind).find((row) => normalizedTag(row.tag) === normalizedTag(tag));
     const row: ReviewRow = {
-      id: newRowId(), tag: existing?.tag ?? tag, original_tag: tag, bbox: null, page: pageNumber,
+      id: newRowId(), kind, tag: existing?.tag ?? tag, original_tag: tag, bbox: null, page: pageNumber,
       regions: [], status: "approved", source: "manual",
     };
     commit(`Added ${row.tag} without a location`, (current) => [...current, row],
@@ -472,8 +481,10 @@ export function App() {
           return true;
         });
         if (fresh.length) {
-          setRows((current) => fresh.reduce((merged, tile) =>
-            mergeDetections(merged, tile.result!.instruments, tile.page, tile.region, "live"), current));
+          setRows((current) => fresh.reduce((merged, { result, page, region }) => {
+            const withLines = mergeListed(mergeDetections(merged, result!.instruments, page, region, "live"), result!.lines ?? [], "line", page, region);
+            return mergeListed(withLines, result!.equipment ?? [], "equipment", page, region);
+          }, current));
         }
         setRun((current) => current?.status === "cancelled" ? current : next);
         if (!analysisActive(next)) {
@@ -589,7 +600,11 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         // Send what the register shows: resolved connections, the reasons for a second look and the checks.
         body: JSON.stringify({
-          rows: symbols.map((row) => ({ ...row, connected_to: connection(row), attention: (attention.get(row.id) ?? []).join("; ") })),
+          rows: [
+            ...symbols.map((row) => ({ ...row, connected_to: connection(row), attention: (attention.get(row.id) ?? []).join("; ") })),
+            ...lines.map((row) => ({ ...row, parts: partsOf(row), attention: (oddLine.get(normalizedTag(row.tag)) ?? []).join("; ") })),
+            ...equipment.map((row) => ({ ...row, nozzles: nozzlesOf(row) })),
+          ],
           options,
           checks: checkGroups.flatMap((group) => group.findings.map((item) => ({
             severity: group.severity, title: group.title, text: item.text, tags: item.tags, dismissed: dismissed.has(item.id),
@@ -646,16 +661,21 @@ export function App() {
 
   // Selection --------------------------------------------------------------
 
+  const instruments = useMemo(() => ofKind(rows), [rows]);
+  const lines = useMemo(() => ofKind(rows, "line"), [rows]);
+  const equipment = useMemo(() => ofKind(rows, "equipment"), [rows]);
+  const listed = kind === "line" ? lines : kind === "equipment" ? equipment : instruments;
   const selectedRows = useMemo(() => {
     if (!selection) return [];
-    return rows.filter((row) => selection.kind === "group" ? tagPrefix(row.tag) === selection.key : normalizedTag(row.tag) === selection.key);
-  }, [rows, selection]);
-  const ordered = useMemo(() => groupRows(selectedRows.filter((row) => !row.in_table)).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences)), [selectedRows]);
+    return listed.filter((row) => selection.kind === "group" ? tagPrefix(row.tag) === selection.key : normalizedTag(row.tag) === selection.key);
+  }, [listed, selection]);
+  const ordered = useMemo(() => groupRows(selectedRows.filter((row) => row.kind || !row.in_table)).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences)), [selectedRows]);
   const selectedIds = useMemo(() => new Set([...selectedRows.map((row) => row.id), ...(finding?.rows ?? [])]), [selectedRows, finding]);
-  const disputed = useMemo(() => conflicts(rows), [rows]);
+  const disputed = useMemo(() => conflicts(instruments), [instruments]);
+  const disputedLines = useMemo(() => conflicts(lines), [lines]);
   // Disputed locations in register order, for "next conflict".
-  const disputedOrder = useMemo(() => groupRows(rows).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences))
-    .filter((row) => disputed.has(row.id)), [rows, disputed]);
+  const disputedOrder = useMemo(() => groupRows(instruments).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences))
+    .filter((row) => disputed.has(row.id)), [instruments, disputed]);
 
   // Second opinions and drawing checks. All computed here from the results; no extra requests.
   const readAreas = useMemo(() => (run?.tiles ?? []).filter((tile) => tile.status === "completed"), [run]);
@@ -664,10 +684,15 @@ export function App() {
     (tile.result?.table_entries ?? []).map((entry) => ({ ...entry, page: tile.page })))), [run]);
   // Tags printed in a table are not symbols, so they don't count as locations.
   useEffect(() => { setRows((current) => markTableRows(current, tableEntries)); }, [rows, tableEntries]);
-  const symbols = useMemo(() => rows.filter((row) => !row.in_table), [rows]);
+  const symbols = useMemo(() => instruments.filter((row) => !row.in_table), [instruments]);
+  const nozzles = useMemo(() => nozzlesByEquipment((run?.tiles ?? []).flatMap((tile) =>
+    (tile.result?.nozzles ?? []).map((item) => ({ ...item, page: tile.page }))), equipment), [run, equipment]);
+  const nozzlesOf = (row: ReviewRow) => row.details_edited ? row.nozzles ?? "" : nozzleText(nozzles.get(normalizedTag(row.original_tag)));
+  const oddLine = useMemo(() => oddLines(lines.filter((row) => row.status !== "rejected")), [lines]);
+  const noLists = Boolean(run?.tiles.some((tile) => tile.result && !tile.result.lines)); // analyzed before pipes and equipment were read
   const connection = useCallback((row: ReviewRow) => connectionOf(row, tableEntries), [tableEntries]);
-  const short = useMemo(() => cutOffTags([...new Map(rows.filter((row) => row.status !== "rejected")
-    .map((row) => [normalizedTag(row.tag), row.tag])).values()]), [rows]);
+  const short = useMemo(() => cutOffTags([...new Map(instruments.filter((row) => row.status !== "rejected")
+    .map((row) => [normalizedTag(row.tag), row.tag])).values()]), [instruments]);
   const attention = useMemo(() => {
     const found = new Map<string, string[]>();
     for (const row of symbols) {
@@ -683,7 +708,11 @@ export function App() {
     }
     return found;
   }, [symbols, disputed, short, agreed]);
-  const checkGroups = useMemo(() => rows.length ? drawingChecks(rows, tableEntries) : [], [rows, tableEntries]);
+  const checkGroups = useMemo(() => {
+    if (!rows.length) return [];
+    const rank = { problem: 0, check: 1, info: 2 };
+    return [...drawingChecks(instruments, tableEntries), ...listChecks(rows, nozzles)].sort((a, b) => rank[a.severity] - rank[b.severity]);
+  }, [rows, instruments, tableEntries, nozzles]);
   const checkTotal = checkGroups.reduce((sum, group) => sum + group.findings.length, 0);
   const openChecks = checkGroups.reduce((sum, group) => sum + group.findings.filter((item) => !dismissed.has(item.id)).length, 0);
   const unread = (run?.tiles ?? []).filter((tile) => tile.status === "pending" || tile.status === "failed").length;
@@ -750,7 +779,7 @@ export function App() {
   function selectOccurrence(row: ReviewRow, move = true) {
     const key = normalizedTag(row.tag);
     setFinding(undefined);
-    setView("instruments");
+    setView(viewOf(row));
     setSelection({ kind: "tag", key });
     setFocusedId(row.id);
     expand(`group:${tagPrefix(row.tag)}`, `tag:${key}`);
@@ -762,6 +791,50 @@ export function App() {
     const index = ordered.findIndex((row) => row.id === focusedId);
     const next = ordered[(index + delta + ordered.length) % ordered.length];
     selectOccurrence(next);
+  }
+
+  // Register actions ---------------------------------------------------------
+
+  function toggleRow(key: string) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }
+
+  function tell(title: string, detail: string, action?: { label: string; onClick: () => void }) {
+    setNotice({ kind: "info", title, detail, action: action && { label: action.label, onClick: () => { setNotice(undefined); action.onClick(); } } });
+  }
+
+  function updateRows(ids: string[], update: Update) {
+    const set = new Set(ids);
+    const touched = rowsRef.current.filter((row) => set.has(row.id));
+    if (!touched.length) return;
+    const names = new Set(touched.map((row) => normalizedTag(row.tag))).size;
+    const { tag: first, kind: rowKind } = touched[0];
+    const tag = names > 1 && rowKind ? `${names} ${rowKind === "line" ? "pipe lines" : "equipment items"}` : first;
+    const many = ids.length > 1 ? ` (${ids.length} locations)` : "";
+    const renamed = update.tag && touched.some((row) => row.tag !== update.tag);
+    const label = renamed ? `Renamed ${tag} to ${update.tag}${many}`
+      : update.in_table !== undefined ? (update.in_table ? `Marked ${tag} as table text${many}` : `Counted ${tag} as a symbol${many}`)
+      : update.details_edited ? `Updated details of ${tag}${many}`
+      : `${update.status === "rejected" ? "Rejected" : update.status === "approved" ? "Approved" : "Restored"} ${tag}${many}`;
+    commit(label, (current) => current.map((row) => set.has(row.id) ? { ...row, ...update } : row));
+    if (update.tag) setSelection({ kind: "tag", key: normalizedTag(update.tag) });
+  }
+
+  function deleteRows(ids: string[]) {
+    const set = new Set(ids);
+    const tag = rowsRef.current.find((row) => set.has(row.id))?.tag ?? "";
+    commit(`Deleted a location of ${tag}`, (current) => current.filter((row) => !set.has(row.id)));
+    if (focusedId && set.has(focusedId)) setFocusedId(undefined);
+  }
+
+  function placeRow(row: ReviewRow) {
+    startMarking(row.tag);
+    setPlacing(row);
+    setPageIndex(Math.max(0, drawing?.pages.findIndex((item) => item.number === row.page) ?? 0));
   }
 
   // Keyboard shortcuts.
@@ -808,16 +881,18 @@ export function App() {
 
   // Canvas content -----------------------------------------------------------
 
-  const pageRows = rows.filter(located).filter((row) => row.page === page?.number);
+  // Each list highlights its own rows, so the drawing stays readable. A finding may point at any of them.
+  const pageRows = rows.filter(located).filter((row) => row.page === page?.number &&
+    ((row.kind ?? undefined) === kind || Boolean(finding?.rows.includes(row.id))));
   const categories = categoryList(colorMode);
   const counts = new Map<string, number>();
   for (const row of pageRows) {
-    if (row.in_table || (colorMode === "type" && row.status === "rejected")) continue;
+    if ((row.in_table && !row.kind) || (colorMode === "type" && row.status === "rejected")) continue;
     const key = categoryOf(row, colorMode).key;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const boxes: CanvasBox[] = pageRows
-    .filter((row) => row.in_table ? row.id === focusedId : selectedIds.has(row.id) || ((colorMode === "status" || row.status !== "rejected") && !hidden.has(categoryOf(row, colorMode).key)))
+    .filter((row) => row.in_table && !row.kind ? row.id === focusedId : selectedIds.has(row.id) || ((colorMode === "status" || row.status !== "rejected") && !hidden.has(categoryOf(row, colorMode).key)))
     .map((row) => ({
       id: row.id, bbox: row.bbox,
       label: disputed.has(row.id) ? `${row.tag} · also read as ${[...new Set(disputed.get(row.id)!.map((other) => other.tag))].join(", ")}` : row.tag,
@@ -828,7 +903,7 @@ export function App() {
     boxes.push({ id: "finding", bbox: finding.place.bbox, label: finding.text, color: "#dc2626", state: "selected" });
   }
   const failed: Box[] = failedTiles(run).filter((tile) => tile.page === page?.number).map((tile) => tile.bbox);
-  const detections = rows.filter((row) => row.source === "live").length;
+  const detections = instruments.filter((row) => row.source === "live").length;
   const focusedIndex = ordered.findIndex((row) => row.id === focusedId);
 
   const analyzeLabel = runActive ? "Analyzing…" : run || rows.some((row) => row.source === "live") ? "Analyze again" : "Analyze drawing";
@@ -933,7 +1008,7 @@ export function App() {
               <Canvas key={pageUrl} src={`${pageUrl}/preview`} detailSrc={`${pageUrl}/detail`} viewSrc={viewSrc} boxes={boxes} failed={failed}
                 showBoxes={showBoxes} hover={hover} tool={tool} lensZoom={lensZoom} focus={focus}
                 draft={draft?.page === page.number ? draft.box : undefined} onMark={marked}
-                draftForm={draft && <MarkForm key={draft.box.join()} rows={rows} initialTag={markTag} page={draft.page}
+                draftForm={draft && <MarkForm key={draft.box.join()} rows={listed} kind={kind} initialTag={markTag} page={draft.page}
                   onSave={addMarked} onCancel={() => setDraft(undefined)} />}
                 onBoxClick={(id) => { const row = rows.find((item) => item.id === id); if (row) selectOccurrence(row, false); }}
                 onBackgroundClick={clearSelection} onError={() => setImageFailed(true)}>
@@ -941,7 +1016,7 @@ export function App() {
                 <div className="floating-panel absolute top-3 left-3 z-10 flex flex-col gap-0.5 p-1" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
                   <ToolButton active={tool === "pan"} label="Select and pan" shortcut="V" onClick={() => { resetMarking(); setTool("pan"); }}><Icon path={icons.hand} /></ToolButton>
                   <ToolButton active={tool === "magnify"} label="Magnifier" shortcut="M" onClick={() => { resetMarking(); setTool(tool === "magnify" ? "pan" : "magnify"); }}><Icon path={icons.lens} /></ToolButton>
-                  <ToolButton active={tool === "mark"} label="Mark a missing instrument" shortcut="A" onClick={() => tool === "mark" ? resetMarking() : startMarking()}><Icon path={icons.mark} /></ToolButton>
+                  <ToolButton active={tool === "mark"} label={`Mark ${kind === "line" ? "a missing line number" : kind ? "missing equipment" : "a missing instrument"}`} shortcut="A" onClick={() => tool === "mark" ? resetMarking() : startMarking()}><Icon path={icons.mark} /></ToolButton>
                   {tool === "magnify" && (
                     <div className="flex flex-col gap-0.5 border-t border-line pt-0.5" role="group" aria-label="Magnification">
                       {[2, 3, 5].map((value) => (
@@ -1018,7 +1093,7 @@ export function App() {
                     <span>
                       {placing ? <>Draw a box around <span className="font-mono font-semibold">{placing.tag}</span></>
                         : markTag ? <>Draw a box around another <span className="font-mono font-semibold">{markTag}</span> or any missing symbol</>
-                          : "Draw a box around a missing symbol"}
+                          : kind === "line" ? "Draw a box around a missing line number" : kind ? "Draw a box around missing equipment" : "Draw a box around a missing symbol"}
                       <span className="text-body"> · Space + drag to pan · Esc to finish</span>
                     </span>
                     <button className="mini-button" onClick={resetMarking}>Done</button>
@@ -1043,42 +1118,35 @@ export function App() {
             )}
           </div>
 
-          <ResultsDrawer rows={rows} selection={selection} focusedId={focusedId} expanded={expanded}
-            onToggle={(key) => setExpanded((current) => {
-              const next = new Set(current);
-              if (next.has(key)) next.delete(key); else next.add(key);
-              return next;
-            })}
+          <ResultsDrawer rows={instruments} listed={{ lines, equipment }} selection={selection} focusedId={focusedId} expanded={expanded}
+            onToggle={toggleRow}
             onExpandAll={(keys) => setExpanded(new Set(keys ?? []))}
             size={drawer} maxSize={maxDrawer} layout={layout} searchRef={search}
             onResize={(size) => { if (side) setDrawerWidth(size); else setDrawerHeight(size); }}
             onSelectGroup={selectGroup} onSelectTag={selectTag}
             onSelectOccurrence={(_, row) => selectOccurrence(row)}
-            onUpdate={(ids, update) => {
-              const set = new Set(ids);
-              const tag = rows.find((row) => set.has(row.id))?.tag ?? "";
-              const many = ids.length > 1 ? ` (${ids.length} locations)` : "";
-              const renamed = update.tag && rows.some((row) => set.has(row.id) && row.tag !== update.tag);
-              const label = renamed ? `Renamed ${tag} to ${update.tag}${many}`
-                : update.in_table !== undefined ? (update.in_table ? `Marked ${tag} as table text${many}` : `Counted ${tag} as a symbol${many}`)
-                : update.details_edited ? `Updated details of ${tag}${many}`
-                : `${update.status === "rejected" ? "Rejected" : update.status === "approved" ? "Approved" : "Restored"} ${tag}${many}`;
-              commit(label, (current) => current.map((row) => set.has(row.id) ? { ...row, ...update } : row));
-              if (update.tag) setSelection({ kind: "tag", key: normalizedTag(update.tag) });
-            }}
-            onDelete={(ids) => {
-              const set = new Set(ids);
-              const tag = rows.find((row) => set.has(row.id))?.tag ?? "";
-              commit(`Deleted a location of ${tag}`, (current) => current.filter((row) => !set.has(row.id)));
-              if (focusedId && set.has(focusedId)) setFocusedId(undefined);
-            }}
+            onUpdate={updateRows} onDelete={deleteRows}
             onAddLocation={(tag) => { selectTag(tag); startMarking(tag.tag); }}
-            onPlace={(row) => { startMarking(row.tag); setPlacing(row); setPageIndex(Math.max(0, drawing.pages.findIndex((item) => item.number === row.page))); }}
+            onPlace={placeRow}
             onAddUnlocated={() => setAddOpen(true)}
             disputed={disputed} agreement={agreed} short={short} attention={attention} connection={connection}
-            onMessage={(title, detail, action) => setNotice({ kind: "info", title, detail,
-              action: action && { label: action.label, onClick: () => { setNotice(undefined); action.onClick(); } } })}
-            view={view} onView={(next) => { setView(next); setFinding(undefined); }} checkCount={openChecks}
+            onMessage={tell}
+            list={(which, query) => (
+              <ListPanel key={which} kind={which === "lines" ? "line" : "equipment"} rows={listed} query={query} side={side}
+                selectedKey={selection?.kind === "tag" ? selection.key : undefined} focusedId={focusedId} expanded={expanded}
+                odd={which === "lines" ? oddLine : new Map()} disputed={disputedLines} agreement={agreed} nozzles={nozzlesOf}
+                onToggle={toggleRow} onSelectTag={selectTag} onSelectRow={(row) => selectOccurrence(row)}
+                onUpdate={updateRows} onDelete={deleteRows} onPlace={placeRow} onMessage={tell}
+                empty={runActive ? `${which === "lines" ? "Line numbers" : "Equipment tags"} appear here as each area finishes.`
+                  : noLists ? "This drawing was analyzed before pipe lines and equipment were read. Click Analyze again to fill this list. Instruments you approved, edited or rejected are kept."
+                    : run ? `No ${which === "lines" ? "line numbers" : "equipment tags"} were found. Use the mark tool to add one.`
+                      : `Analyze the drawing to list its ${which === "lines" ? "pipe lines" : "equipment"}.`} />
+            )}
+            view={view} onView={(next) => {
+              if (KINDS[next] !== kind) { resetMarking(); clearSelection(); }
+              setView(next);
+              setFinding(undefined);
+            }} checkCount={openChecks}
             checks={<ChecksPanel groups={checkGroups} dismissed={dismissed} activeId={finding?.id} partial={checksCaveat}
               empty={rows.length ? "No problems found by the built-in checks." : "Analyze the drawing first. Checks compare the instruments with each other and with the drawing's tables."}
               onShow={showFinding}
@@ -1160,11 +1228,11 @@ export function App() {
         <p>You can bring changes back one at a time with Redo.</p>
       </ConfirmDialog>
       {drawing && (
-        <ExportDialog open={exportOpen} rows={symbols} findings={checkTotal} pages={drawing.pages.map((item) => item.number)} drawingName={drawing.name}
+        <ExportDialog open={exportOpen} rows={symbols} lines={lines} equipment={equipment} findings={checkTotal} pages={drawing.pages.map((item) => item.number)} drawingName={drawing.name}
           busy={busy === "export"} onExport={(options, fileName) => void exportWorkbook(options, fileName)} onClose={() => setExportOpen(false)} />
       )}
       {drawing && (
-        <AddUnlocatedDialog open={addOpen} rows={rows} pages={drawing.pages.map((item) => item.number)} defaultPage={page?.number ?? 1}
+        <AddUnlocatedDialog open={addOpen} rows={listed} kind={kind} pages={drawing.pages.map((item) => item.number)} defaultPage={page?.number ?? 1}
           onSave={addUnlocated} onClose={() => setAddOpen(false)} />
       )}
       <DuplicateDialog file={duplicate?.file} matches={duplicate?.matches ?? []}
