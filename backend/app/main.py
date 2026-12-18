@@ -232,7 +232,7 @@ def export(drawing_id: UUID, request: ExportRequest):
     folder, _ = drawing_metadata(drawing_id)
     context = {"name": metadata.get("name"), "pages": len(pages), "analysis": analysis.latest(drawing_id)}
     with open_drawing(folder / "drawing.pdf") as document:
-        workbook = make_workbook(request.rows, request.options, document if request.options.images else None, context)
+        workbook = make_workbook(request.rows, request.options, document if request.options.images else None, context, request.checks)
     return Response(
         workbook,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -19,7 +19,7 @@ export type DrawingSummary = {
 
 export type SavedReview = {
   rows: ReviewRow[]; ingested: string[]; run_id: string | null; updated_at?: string;
-  undo?: Change[]; redo?: Change[];
+  undo?: Change[]; redo?: Change[]; dismissed?: string[];
 };
 export type Session = { drawing: Drawing; review: SavedReview | null; analysis: Analysis | null };
 
@@ -64,7 +64,7 @@ const statusText: Record<Analysis["status"], string> = {
 
 export function describe(item: DrawingSummary) {
   const parts = [`${item.pages} ${item.pages === 1 ? "sheet" : "sheets"}`];
-  if (item.occurrences) parts.push(`${item.unique} IDs`, `${item.counts.approved + item.counts.rejected} of ${item.occurrences} reviewed`);
+  if (reviewable(item)) parts.push(`${item.unique} IDs`, `${item.counts.approved + item.counts.rejected} of ${reviewable(item)} reviewed`);
   parts.push(item.analysis ? statusText[item.analysis.status] : "Not analyzed");
   return parts.join(" · ");
 }
@@ -209,15 +209,19 @@ const analysisPill: Record<Analysis["status"] | "none", { label: string; classNa
   cancelled: { label: "Stopped", className: "bg-canvas text-body" },
 };
 
+/** Everything the engineer has to decide on; rejected rows are decided but not counted as occurrences. */
+const reviewable = ({ counts }: DrawingSummary) => counts.pending + counts.approved + counts.rejected;
+
 function ReviewProgress({ item }: { item: DrawingSummary }) {
-  if (!item.occurrences) return <span className="text-xs text-body">—</span>;
+  const total = reviewable(item);
+  if (!total) return <span className="text-xs text-body">—</span>;
   const { approved, rejected } = item.counts;
   const done = approved + rejected;
-  const percent = (value: number) => `${value / item.occurrences * 100}%`;
+  const percent = (value: number) => `${value / total * 100}%`;
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="text-xs tabular-nums">
-        {done === item.occurrences ? "All reviewed" : `${done} of ${item.occurrences} reviewed`}
+        {done === total ? "All reviewed" : `${done} of ${total} reviewed`}
       </span>
       <span className="flex h-1.5 w-full max-w-32 overflow-hidden rounded-full bg-canvas" aria-hidden="true">
         <span className="bg-success" style={{ width: percent(approved) }} />
@@ -323,7 +327,7 @@ export function StartScreen({ recent, uploading, dragging, canUpload, onChoose, 
                           </button>
                         </td>
                         <td className="px-3 py-2.5 text-xs">
-                          {item.occurrences ? <>
+                          {reviewable(item) ? <>
                             <span className="block font-medium tabular-nums">{item.unique} IDs</span>
                             <span className="text-body tabular-nums">{item.occurrences} occurrences</span>
                           </> : <span className="text-body">—</span>}

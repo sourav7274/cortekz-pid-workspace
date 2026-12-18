@@ -3,11 +3,14 @@ import { AnalysisCard, ConfirmDialog, analysisActive, analysisProgress, failedTi
 import { Canvas, type CanvasBox, type FocusRequest, type Tool } from "./Canvas";
 import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
-import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection } from "./ResultsDrawer";
+import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection, type View } from "./ResultsDrawer";
+import { ChecksPanel } from "./ChecksPanel";
+import { connectionOf, cutOffTags, drawingChecks, uniqueEntries, type Finding } from "./checks";
+import { checkTag } from "./tags";
 import { AddUnlocatedDialog, MarkForm, tagOutcome } from "./manual";
 import { ExportDialog, type ExportOptions } from "./export";
 import {
-  applyChange, conflicts, diffRows, located, mergeDetections, newRowId, type Box, type Change, type Detection, type ReviewRow,
+  agreement, applyChange, conflicts, diffRows, fillDetails, located, markTableRows, mergeDetections, newRowId, repairIds, weak, type Box, type Change, type Detection, type ReviewRow,
 } from "./review";
 import { DuplicateUpload, uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 import {
@@ -123,6 +126,9 @@ export function App() {
   const [placing, setPlacing] = useState<ReviewRow>(); // unlocated row being marked
   const [addOpen, setAddOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [view, setView] = useState<View>("instruments");
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set()); // drawing checks the engineer closed
+  const [finding, setFinding] = useState<Finding>(); // the check being shown on the drawing
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   // Read by undo and redo, which can run from a toast rendered earlier.
@@ -182,14 +188,14 @@ export function App() {
     if (skipSave.current) { skipSave.current = false; return; }
     pendingSave.current = {
       id: drawing.id,
-      body: JSON.stringify({ rows, ingested: [...ingested.current], run_id: run?.id ?? null, undo: past, redo: future }),
+      body: JSON.stringify({ rows, ingested: [...ingested.current], run_id: run?.id ?? null, undo: past, redo: future, dismissed: [...dismissed] }),
     };
     setSaveState("saving");
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => void flushSave(), 600);
     // Saved on row changes only; the run id rides along.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, past, future, drawing, flushSave]);
+  }, [rows, past, future, dismissed, drawing, flushSave]);
 
   useEffect(() => {
     const onHide = () => { void flushSave(true); };
@@ -210,9 +216,14 @@ export function App() {
     setDrawing(session.drawing);
     setPageIndex(0);
     setImageFailed(false);
-    setRows(session.review?.rows ?? []);
-    setPast(session.review?.undo ?? []);
-    setFuture(session.review?.redo ?? []);
+    const saved = repairIds(session.review?.rows ?? [], session.review?.undo ?? [], session.review?.redo ?? []);
+    setRows((session.analysis?.tiles ?? []).reduce(
+      (filled, tile) => tile.result ? fillDetails(filled, tile.result.instruments, tile.page) : filled, saved.rows));
+    setPast(saved.past);
+    setFuture(saved.future);
+    setDismissed(new Set(session.review?.dismissed ?? []));
+    setFinding(undefined);
+    setView("instruments");
     resetMarking();
     ingested.current = new Set(session.review?.ingested ?? []);
     cancelledRun.current = undefined;
@@ -506,7 +517,7 @@ export function App() {
       if (!retry) {
         // Replace unreviewed AI detections; keep anything the engineer approved, corrected or rejected.
         ingested.current.clear();
-        setRows((current) => current.filter((row) => row.source !== "live" || row.status !== "pending" || row.tag !== row.original_tag));
+        setRows((current) => current.filter((row) => row.source !== "live" || row.status !== "pending" || row.tag !== row.original_tag || row.details_edited || row.in_table === false));
       }
       cancelledRun.current = undefined;
       setRun(body);
@@ -576,7 +587,14 @@ export function App() {
       const response = await fetch(`/api/drawings/${drawing.id}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows, options }),
+        // Send what the register shows: resolved connections, the reasons for a second look and the checks.
+        body: JSON.stringify({
+          rows: symbols.map((row) => ({ ...row, connected_to: connection(row), attention: (attention.get(row.id) ?? []).join("; ") })),
+          options,
+          checks: checkGroups.flatMap((group) => group.findings.map((item) => ({
+            severity: group.severity, title: group.title, text: item.text, tags: item.tags, dismissed: dismissed.has(item.id),
+          }))),
+        }),
       });
       if (!response.ok || !response.headers.get("content-type")?.includes("spreadsheetml")) {
         const body = await response.json().catch(() => null);
@@ -632,20 +650,71 @@ export function App() {
     if (!selection) return [];
     return rows.filter((row) => selection.kind === "group" ? tagPrefix(row.tag) === selection.key : normalizedTag(row.tag) === selection.key);
   }, [rows, selection]);
-  const ordered = useMemo(() => groupRows(selectedRows).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences)), [selectedRows]);
-  const selectedIds = useMemo(() => new Set(selectedRows.map((row) => row.id)), [selectedRows]);
+  const ordered = useMemo(() => groupRows(selectedRows.filter((row) => !row.in_table)).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences)), [selectedRows]);
+  const selectedIds = useMemo(() => new Set([...selectedRows.map((row) => row.id), ...(finding?.rows ?? [])]), [selectedRows, finding]);
   const disputed = useMemo(() => conflicts(rows), [rows]);
   // Disputed locations in register order, for "next conflict".
   const disputedOrder = useMemo(() => groupRows(rows).flatMap((group) => group.tags.flatMap((tag) => tag.occurrences))
     .filter((row) => disputed.has(row.id)), [rows, disputed]);
 
+  // Second opinions and drawing checks. All computed here from the results; no extra requests.
+  const readAreas = useMemo(() => (run?.tiles ?? []).filter((tile) => tile.status === "completed"), [run]);
+  const agreed = useCallback((row: ReviewRow) => agreement(row, readAreas), [readAreas]);
+  const tableEntries = useMemo(() => uniqueEntries((run?.tiles ?? []).flatMap((tile) =>
+    (tile.result?.table_entries ?? []).map((entry) => ({ ...entry, page: tile.page })))), [run]);
+  // Tags printed in a table are not symbols, so they don't count as locations.
+  useEffect(() => { setRows((current) => markTableRows(current, tableEntries)); }, [rows, tableEntries]);
+  const symbols = useMemo(() => rows.filter((row) => !row.in_table), [rows]);
+  const connection = useCallback((row: ReviewRow) => connectionOf(row, tableEntries), [tableEntries]);
+  const short = useMemo(() => cutOffTags([...new Map(rows.filter((row) => row.status !== "rejected")
+    .map((row) => [normalizedTag(row.tag), row.tag])).values()]), [rows]);
+  const attention = useMemo(() => {
+    const found = new Map<string, string[]>();
+    for (const row of symbols) {
+      const reasons: string[] = [];
+      if (disputed.has(row.id)) reasons.push(`Also read as ${[...new Set(disputed.get(row.id)!.map((other) => other.tag))].join(", ")}`);
+      if (row.status === "pending") {
+        const tagProblem = checkTag(row.tag) ?? short.get(normalizedTag(row.tag));
+        if (tagProblem) reasons.push(tagProblem);
+        const seen = agreed(row);
+        if (seen && weak(seen)) reasons.push(`Seen by ${seen.seen} of ${seen.of} areas`);
+      }
+      if (reasons.length) found.set(row.id, reasons);
+    }
+    return found;
+  }, [symbols, disputed, short, agreed]);
+  const checkGroups = useMemo(() => rows.length ? drawingChecks(rows, tableEntries) : [], [rows, tableEntries]);
+  const checkTotal = checkGroups.reduce((sum, group) => sum + group.findings.length, 0);
+  const openChecks = checkGroups.reduce((sum, group) => sum + group.findings.filter((item) => !dismissed.has(item.id)).length, 0);
+  const unread = (run?.tiles ?? []).filter((tile) => tile.status === "pending" || tile.status === "failed").length;
+  const checksCaveat = !run ? undefined
+    : runActive ? "The analysis is still running, so some findings may clear up."
+      : unread ? `${unread} ${unread === 1 ? "area was" : "areas were"} not read, so something listed as missing may be there.`
+        : run.tiles.some((tile) => tile.result && !tile.result.table_entries) ? "This analysis is from an older version that didn't read tables or symbol shapes. Analyze again for the full checks."
+          : undefined;
+
+  function showFinding(item: Finding) {
+    if (!drawing) return;
+    const items = rows.filter((row) => item.rows.includes(row.id)).filter(located);
+    setSelection(undefined);
+    setFocusedId(undefined);
+    setFinding(item);
+    const number = item.place?.page ?? items[0]?.page;
+    if (number === undefined) return;
+    if (number !== page?.number) setPageIndex(drawing.pages.findIndex((entry) => entry.number === number));
+    setFocus({ boxes: [...items.filter((row) => row.page === number).map((row) => row.bbox), ...(item.place ? [item.place.bbox] : [])], key: Date.now() });
+  }
+
   function clearSelection() {
+    setFinding(undefined);
     setSelection(undefined);
     setFocusedId(undefined);
   }
 
   function focusOn(all: ReviewRow[]) {
-    const items = all.filter(located);
+    const places = all.filter(located);
+    const drawn = places.filter((row) => !row.in_table);
+    const items = drawn.length ? drawn : places;
     if (!drawing || !items.length) return;
     const onPage = items.filter((row) => row.page === page?.number);
     const target = onPage.length ? onPage : items.filter((row) => row.page === items[0].page);
@@ -660,6 +729,7 @@ export function App() {
   function selectGroup(group: PrefixGroup) {
     const same = selection?.kind === "group" && selection.key === group.key;
     if (same) { clearSelection(); return; }
+    setFinding(undefined);
     setSelection({ kind: "group", key: group.key });
     setFocusedId(undefined);
     expand(`group:${group.key}`);
@@ -669,6 +739,7 @@ export function App() {
   function selectTag(tag: TagGroup) {
     const same = selection?.kind === "tag" && selection.key === tag.key && !focusedId;
     if (same) { clearSelection(); return; }
+    setFinding(undefined);
     setSelection({ kind: "tag", key: tag.key });
     setFocusedId(undefined);
     focusOn(tag.occurrences);
@@ -678,6 +749,8 @@ export function App() {
   // the drawing only selects it, so the engineer keeps their place.
   function selectOccurrence(row: ReviewRow, move = true) {
     const key = normalizedTag(row.tag);
+    setFinding(undefined);
+    setView("instruments");
     setSelection({ kind: "tag", key });
     setFocusedId(row.id);
     expand(`group:${tagPrefix(row.tag)}`, `tag:${key}`);
@@ -739,18 +812,21 @@ export function App() {
   const categories = categoryList(colorMode);
   const counts = new Map<string, number>();
   for (const row of pageRows) {
-    if (colorMode === "type" && row.status === "rejected") continue;
+    if (row.in_table || (colorMode === "type" && row.status === "rejected")) continue;
     const key = categoryOf(row, colorMode).key;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const boxes: CanvasBox[] = pageRows
-    .filter((row) => selectedIds.has(row.id) || ((colorMode === "status" || row.status !== "rejected") && !hidden.has(categoryOf(row, colorMode).key)))
+    .filter((row) => row.in_table ? row.id === focusedId : selectedIds.has(row.id) || ((colorMode === "status" || row.status !== "rejected") && !hidden.has(categoryOf(row, colorMode).key)))
     .map((row) => ({
       id: row.id, bbox: row.bbox,
       label: disputed.has(row.id) ? `${row.tag} · also read as ${[...new Set(disputed.get(row.id)!.map((other) => other.tag))].join(", ")}` : row.tag,
       color: categoryOf(row, colorMode).color,
-      state: selectedIds.has(row.id) ? "selected" : selection ? "dim" : "normal",
+      state: selectedIds.has(row.id) ? "selected" : selection || finding ? "dim" : "normal",
     }));
+  if (finding?.place && finding.place.page === page?.number) {
+    boxes.push({ id: "finding", bbox: finding.place.bbox, label: finding.text, color: "#dc2626", state: "selected" });
+  }
   const failed: Box[] = failedTiles(run).filter((tile) => tile.page === page?.number).map((tile) => tile.bbox);
   const detections = rows.filter((row) => row.source === "live").length;
   const focusedIndex = ordered.findIndex((row) => row.id === focusedId);
@@ -982,7 +1058,10 @@ export function App() {
               const set = new Set(ids);
               const tag = rows.find((row) => set.has(row.id))?.tag ?? "";
               const many = ids.length > 1 ? ` (${ids.length} locations)` : "";
-              const label = update.tag ? `Renamed ${tag} to ${update.tag}${many}`
+              const renamed = update.tag && rows.some((row) => set.has(row.id) && row.tag !== update.tag);
+              const label = renamed ? `Renamed ${tag} to ${update.tag}${many}`
+                : update.in_table !== undefined ? (update.in_table ? `Marked ${tag} as table text${many}` : `Counted ${tag} as a symbol${many}`)
+                : update.details_edited ? `Updated details of ${tag}${many}`
                 : `${update.status === "rejected" ? "Rejected" : update.status === "approved" ? "Approved" : "Restored"} ${tag}${many}`;
               commit(label, (current) => current.map((row) => set.has(row.id) ? { ...row, ...update } : row));
               if (update.tag) setSelection({ kind: "tag", key: normalizedTag(update.tag) });
@@ -996,7 +1075,18 @@ export function App() {
             onAddLocation={(tag) => { selectTag(tag); startMarking(tag.tag); }}
             onPlace={(row) => { startMarking(row.tag); setPlacing(row); setPageIndex(Math.max(0, drawing.pages.findIndex((item) => item.number === row.page))); }}
             onAddUnlocated={() => setAddOpen(true)}
-            disputed={disputed}
+            disputed={disputed} agreement={agreed} short={short} attention={attention} connection={connection}
+            onMessage={(title, detail, action) => setNotice({ kind: "info", title, detail,
+              action: action && { label: action.label, onClick: () => { setNotice(undefined); action.onClick(); } } })}
+            view={view} onView={(next) => { setView(next); setFinding(undefined); }} checkCount={openChecks}
+            checks={<ChecksPanel groups={checkGroups} dismissed={dismissed} activeId={finding?.id} partial={checksCaveat}
+              empty={rows.length ? "No problems found by the built-in checks." : "Analyze the drawing first. Checks compare the instruments with each other and with the drawing's tables."}
+              onShow={showFinding}
+              onDismiss={(id, dismiss) => setDismissed((current) => {
+                const next = new Set(current);
+                if (dismiss) next.add(id); else next.delete(id);
+                return next;
+              })} />}
             onResolve={(keep, reject) => {
               const set = new Set(reject.map((row) => row.id));
               const dropped = [...new Set(reject.map((row) => row.tag))].join(", ");
@@ -1070,7 +1160,7 @@ export function App() {
         <p>You can bring changes back one at a time with Redo.</p>
       </ConfirmDialog>
       {drawing && (
-        <ExportDialog open={exportOpen} rows={rows} pages={drawing.pages.map((item) => item.number)} drawingName={drawing.name}
+        <ExportDialog open={exportOpen} rows={symbols} findings={checkTotal} pages={drawing.pages.map((item) => item.number)} drawingName={drawing.name}
           busy={busy === "export"} onExport={(options, fileName) => void exportWorkbook(options, fileName)} onClose={() => setExportOpen(false)} />
       )}
       {drawing && (

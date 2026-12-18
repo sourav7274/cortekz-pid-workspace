@@ -116,15 +116,32 @@ Analysis diagnostics show completed request token usage and gateway spending whe
 - Rows you add are labelled **Added by you** and exported with the source **Engineer**. They can be deleted; detections are rejected instead.
 - **Tag hints:** each letter code is spelled out from a built-in ISA-style dictionary (PAHH: pressure alarm high-high). **Check tag** marks an unknown letter code or unusual tag format. **Conflict** marks a symbol that overlapping areas read as two different tags. The register header shows how many there are; **next ›** jumps to each one, where **Keep** picks the right reading and rejects the other in one undoable step. Hovering the symbol shows both readings.
 
+- **Details:** each instrument shows its loop, where it is mounted (read from the symbol shape), what it is connected to (from the nozzle list when it names the instrument, otherwise followed along the line) and notes such as FC/FO or a set point. **Edit** corrects them.
+- **Pending, then approved:** only pending rows can be edited, and they stay pending until you approve them. An approved row is locked: to change it, reject it, restore it (it becomes pending), edit it and approve it again.
+- **Seen 2 of 2 / Seen 1 of 2:** symbols where analysis areas overlap are read twice. Two matching reads are a second opinion; one of two is a reason to look.
+- **Only in a table:** a tag printed in the nozzle list is not a symbol, so the app labels that place **In a table** and leaves it out of the counts, the checks and the export. Open a tag's locations to set this yourself (▤), or to count the place as a symbol again (↺). Rejected locations are not counted either.
+- **Needs a look** shows only the doubtful rows: conflicts, unusual or cut-short tags, and symbols one area missed.
+
+## Drawing checks
+
+The **Checks** view lists likely mistakes. Click one to see the place; **Dismiss** is saved with the review. They are plain rules in `frontend/src/checks.ts` and use no API credits:
+
+- An instrument named in the nozzle list but not found on the drawing, or drawn at a different nozzle. If you rejected it yourself, the check says so.
+- Alarms, switches or controllers without a transmitter in their loop, controllers without a valve, interlocks without a trigger.
+- A shutdown or blowdown valve missing a part its siblings have, or with an unexpected fail position.
+- Tags that look cut short, one symbol boxed twice, repeated tags, and numbers or set points still marked XXX or TBA.
+
+A finding is a question for the engineer, not proof of an error.
+
 ## Export to Excel
 
 **Export Excel…** opens a dialog that shows how many instrument IDs and occurrences will be exported as you choose:
 
 - **Rows:** approved, pending and rejected. The default is everything except rejected; pending rows are flagged.
 - **Sheets** of a multi-sheet drawing.
-- **Workbook:** the **Instruments** list (one row per ID with its description, occurrence, marked and unlocated counts, sheets, review counts, source and any tag check) is always included. **Occurrences** lists every location, optionally with **box coordinates** and **symbol images** cropped from the drawing as evidence. **Summary** gives totals by type, status and source, and the analysis coverage.
+- **Workbook:** the **Instruments** list (one row per ID with its loop, description, mounting, connection, notes, occurrence, marked and unlocated counts, sheets, review counts, source and any tag check) is always included. **Occurrences** lists every location, optionally with **box coordinates** and **symbol images** cropped from the drawing as evidence. **Drawing checks** lists the findings, with dismissed ones marked. **Summary** gives totals by type, status and source, and the analysis coverage.
 
-Your choices are remembered for the next export; the file name starts from the drawing name each time.
+Your choices are remembered for the next export; the file name starts from the drawing name each time. The file type is fixed to Excel (`.xlsx`) for now.
 
 ## History
 
@@ -136,12 +153,12 @@ Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t b
 
 ## Measure accuracy
 
-`backend/benchmark/reference-assessment.json` holds 74 hand-checked instrument locations on the assessment drawing. Save a run's JSON (`GET /api/drawings/{id}/analysis/{run_id}`) and run `python -m benchmark.score run.json` from `backend/` to get recall, precision, misses, misreads and false positives. The current prompt scores recall 0.986 and precision 0.973 (Phase 1 prompt: 0.919 and 0.944).
+`backend/benchmark/reference-assessment.json` holds 74 hand-checked instrument locations on the assessment drawing. Save a run's JSON (`GET /api/drawings/{id}/analysis/{run_id}`) and run `python -m benchmark.score run.json` from `backend/` to get recall, precision, misses, misreads and false positives. Two runs of the current prompt found all 74 (recall 1.0, precision 1.0 and 0.987). The first prompt scored 0.919 and 0.944.
 
 ## Review and export offline
 
 Upload the original assessment `P&ID.pdf` and click **Load offline example**. The example uses manually entered tags and boxes from Regions 12 and 13. Eight detections merge into five review rows. These rows are labeled **Offline example** in the workspace and **Manual demo fixture** in Excel.
 
-Click a tag to see its location. Edit a tag to correct it, approve a row to mark it checked, or reject it to leave it out of the export. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
+Click a tag to see its location. Edit a pending tag to correct it, approve a row to mark it checked and lock it, or reject it to leave it out of the export. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
 
 The app merges detections when the normalized tag and sheet match and the boxes overlap sufficiently, whichever source found them. It keeps separate rows for the same tag at different locations.

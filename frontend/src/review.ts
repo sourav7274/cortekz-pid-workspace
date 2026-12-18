@@ -1,5 +1,11 @@
 export type Box = [number, number, number, number];
-export type Detection = { tag: string; bbox: Box };
+/** The drawn shape, which says where an instrument is mounted (see mounting in tags.ts). */
+export type SymbolShape = "circle" | "circle_line" | "circle_in_square" | "diamond_in_square" | "diamond" | "valve" | "other";
+/** Absent in reviews saved before these were read. */
+export type Details = { symbol?: SymbolShape | null; connected_to?: string; note?: string };
+export type Detection = { tag: string; bbox: Box } & Details;
+/** A nozzle list (or similar) row that names an instrument. */
+export type TableEntry = { item: string; tag: string; text: string; table: string; bbox: Box };
 export type ReviewRow = {
   id: string;
   tag: string;
@@ -10,9 +16,16 @@ export type ReviewRow = {
   regions: number[];
   status: "pending" | "approved" | "rejected";
   source: "demo" | "live" | "manual";
-};
+  /** The engineer corrected mounting, connection or notes; they win over what was read. */
+  details_edited?: boolean;
+  /** The tag is only printed in a table here, so it isn't a symbol and isn't counted.
+   * Set from the tables that were read; false means the engineer said it is a symbol. */
+  in_table?: boolean | null;
+} & Details;
 
 export type LocatedRow = ReviewRow & { bbox: Box };
+/** A location that counts as an instrument on the drawing. */
+export const counted = (row: ReviewRow) => !row.in_table && row.status !== "rejected";
 export const located = (row: ReviewRow): row is LocatedRow => row.bbox !== null;
 
 function normalizedTag(tag: string) {
@@ -40,6 +53,18 @@ function sameSymbol(a: Box, b: Box) {
   return overlap(a, b) >= 0.5 || intersection(a, b) >= 0.7 * Math.min(area(a), area(b));
 }
 
+/** Combine two reads of one symbol. A signal line across a plain bubble can pass for a divider,
+ * so any read without the line wins. */
+function mergeDetails(row: ReviewRow, next: Details): Details {
+  if (row.details_edited) return {};
+  const vague = !row.symbol || row.symbol === "other" || row.symbol === "circle_line";
+  return {
+    symbol: vague && next.symbol && next.symbol !== "other" ? next.symbol : row.symbol,
+    connected_to: row.connected_to || next.connected_to,
+    note: row.note || next.note,
+  };
+}
+
 export function mergeDetections(
   rows: ReviewRow[], detections: Detection[], page: number, region: number, source: ReviewRow["source"],
 ): ReviewRow[] {
@@ -54,7 +79,7 @@ export function mergeDetections(
     );
     if (match === -1) {
       merged.push({
-        ...detection, id: `${source}-${page}-${region}-${merged.length}`,
+        ...detection, id: `${source}-${page}-${region}-${randomId()}`,
         original_tag: detection.tag, page, regions: [region], source, status: "pending",
       });
     } else {
@@ -62,28 +87,81 @@ export function mergeDetections(
       // A live detection confirms an offline-example row; review state is kept.
       // An engineer's own mark stays theirs.
       const confirmed = source === "live" && row.source === "demo" ? "live" : row.source;
+      // Details are taken even from an area seen before: a later analysis may read more than an earlier one.
+      const detailed = withDetails(row, detection);
       if (!row.regions.includes(region) || confirmed !== row.source) {
-        merged[match] = { ...row, source: confirmed, regions: [...new Set([...row.regions, region])].sort((a, b) => a - b) };
+        merged[match] = { ...detailed, source: confirmed, regions: [...new Set([...row.regions, region])].sort((a, b) => a - b) };
+      } else {
+        merged[match] = detailed;
       }
     }
   }
   return merged;
 }
 
+/** The row with any details it lacked; the same object when there is nothing to add. */
+function withDetails(row: ReviewRow, next: Details): ReviewRow {
+  const details = mergeDetails(row, next);
+  const changed = (Object.keys(details) as (keyof Details)[]).some((key) => (details[key] || "") !== (row[key] || ""));
+  return changed ? { ...row, ...details } : row;
+}
+
+/** Fill in details a saved review lacks from the analysis it was made with. Never adds a row. */
+export function fillDetails(rows: ReviewRow[], detections: Detection[], page: number): ReviewRow[] {
+  return rows.map((row) => {
+    if (row.page !== page || !located(row)) return row;
+    return detections.reduce<ReviewRow>((filled, detection) =>
+      normalizedTag(detection.tag) === normalizedTag(row.original_tag) && sameSymbol(row.bbox, detection.bbox)
+        ? withDetails(filled, detection) : filled, row);
+  });
+}
+
 /**
  * Rows that another row reads differently at the same place: overlapping areas
  * disagreed about a symbol, so the engineer should check which tag is right.
+ * A box inside another counts too, unless one area reported both: it saw two symbols.
  */
 export function conflicts(rows: ReviewRow[]): Map<string, ReviewRow[]> {
   const live = rows.filter((row): row is LocatedRow => located(row) && row.status !== "rejected");
   const found = new Map<string, ReviewRow[]>();
   for (const row of live) {
     const others = live.filter((other) =>
-      other.page === row.page && normalizedTag(other.tag) !== normalizedTag(row.tag) && overlap(other.bbox, row.bbox) >= 0.5,
+      other.page === row.page && normalizedTag(other.tag) !== normalizedTag(row.tag) &&
+      (overlap(other.bbox, row.bbox) >= 0.5 ||
+        (sameSymbol(other.bbox, row.bbox) && !other.regions.some((region) => row.regions.includes(region)))),
     );
     if (others.length) found.set(row.id, others);
   }
   return found;
+}
+
+/** Areas whose reading finished, per sheet. */
+export type ReadArea = { page: number; region: number; bbox: Box };
+
+/**
+ * How many areas reported a symbol, out of those that had all of it in view. Two areas
+ * reading the same tag is a second opinion; one of two is a reason to look.
+ */
+export function agreement(row: ReviewRow, areas: ReadArea[]): { seen: number; of: number } | null {
+  if (!row.bbox || row.source === "manual") return null;
+  const [left, top, right, bottom] = row.bbox;
+  const could = areas.filter((area) => area.page === row.page &&
+    (row.regions.includes(area.region) ||
+      (area.bbox[0] <= left && area.bbox[1] <= top && area.bbox[2] >= right && area.bbox[3] >= bottom)));
+  return could.length ? { seen: could.filter((area) => row.regions.includes(area.region)).length, of: could.length } : null;
+}
+
+export const weak = (value: { seen: number; of: number } | null) => value !== null && value.of > 1 && value.seen * 2 <= value.of;
+
+/** Mark locations that sit on a table row naming the same tag, unless the engineer decided. Same array if none. */
+export function markTableRows(rows: ReviewRow[], entries: (TableEntry & { page: number })[]): ReviewRow[] {
+  const onTable = (row: ReviewRow) => {
+    if (!row.bbox || row.source === "manual" || typeof row.in_table === "boolean") return false;
+    const x = (row.bbox[0] + row.bbox[2]) / 2, y = (row.bbox[1] + row.bbox[3]) / 2;
+    return entries.some(({ page, tag, bbox }) => page === row.page && normalizedTag(tag) === normalizedTag(row.original_tag) &&
+      x >= bbox[0] && x <= bbox[2] && y >= bbox[1] && y <= bbox[3]);
+  };
+  return rows.some(onTable) ? rows.map((row) => onTable(row) ? { ...row, in_table: true } : row) : rows;
 }
 
 // Undo ------------------------------------------------------------------------
@@ -125,7 +203,39 @@ export function applyChange(rows: ReviewRow[], side: Change["before"]): ReviewRo
   return result;
 }
 
-export function newRowId() {
-  const random = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `manual-${random}`;
+const randomId = () => typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+export const newRowId = () => `manual-${randomId()}`;
+
+/**
+ * Earlier versions could give two rows the same id after a second analysis, so one click changed
+ * both and the canvas lost track of their boxes. Give such rows their own ids, here and in the
+ * undo history, and drop exact copies.
+ */
+export function repairIds(rows: ReviewRow[], past: Change[], future: Change[]) {
+  const keeper = new Map<string, ReviewRow>();
+  const shared = new Set<string>();
+  const taken = new Set(rows.map((row) => row.id));
+  const renamed = (id: string, row: ReviewRow) => `${id}~${normalizedTag(row.original_tag)}`;
+  const fixed = rows.flatMap((row) => {
+    const first = keeper.get(row.id);
+    if (!first) { keeper.set(row.id, row); return [row]; }
+    shared.add(row.id);
+    if (normalizedTag(first.original_tag) === normalizedTag(row.original_tag) && first.page === row.page &&
+      first.bbox && row.bbox && sameSymbol(first.bbox, row.bbox)) return [];
+    let id = renamed(row.id, row);
+    while (taken.has(id)) id += "~";
+    taken.add(id);
+    return [{ ...row, id }];
+  });
+  if (!shared.size) return { rows, past, future };
+  const side = (rowsById: Change["before"], other: Change["before"]): Change["before"] =>
+    Object.fromEntries(Object.entries(rowsById).map(([id, value]) => {
+      const row = value ?? other[id];
+      if (!shared.has(id) || !row || normalizedTag(row.original_tag) === normalizedTag(keeper.get(id)!.original_tag)) return [id, value];
+      const next = renamed(id, row);
+      return [next, value && { ...value, id: next }];
+    }));
+  const repair = (changes: Change[]) => changes.map((change) =>
+    ({ ...change, before: side(change.before, change.after), after: side(change.after, change.before) }));
+  return { rows: fixed, past: repair(past), future: repair(future) };
 }

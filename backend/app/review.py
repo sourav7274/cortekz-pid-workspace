@@ -50,6 +50,8 @@ class ReviewRow(Instrument):
     regions: list[int] = Field(default_factory=list, max_length=100)
     status: Literal["pending", "approved", "rejected"]
     source: Literal["demo", "live", "manual"]
+    in_table: bool | None = None  # only printed in a table here: not a symbol, not counted
+    details_edited: bool = False  # the engineer corrected mounting, connection or notes
 
     @model_validator(mode="after")
     def check_origin(self):
@@ -68,6 +70,7 @@ class ReviewState(BaseModel):
     rows: list[SavedRow] = Field(max_length=5000)
     ingested: list[str] = Field(default_factory=list, max_length=5000)
     run_id: str | None = Field(default=None, max_length=64)
+    dismissed: list[str] = Field(default_factory=list, max_length=2000)  # drawing checks the engineer closed
     # Undo and redo stacks of row changes, kept with the review so they survive a refresh.
     undo: list[dict] = Field(default_factory=list, max_length=200)
     redo: list[dict] = Field(default_factory=list, max_length=200)

@@ -14,7 +14,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field, field_validator
 
 from .review import SOURCES, ReviewRow
-from .tags import check, describe, letters
+from .tags import check, describe, letters, loop, mounting
 
 Status = Literal["pending", "approved", "rejected"]
 STATUS_LABELS = {"approved": "Approved", "pending": "Pending", "rejected": "Rejected"}
@@ -32,6 +32,7 @@ class ExportOptions(BaseModel):
     summary: bool = True       # sheet with totals and analysis coverage
     coordinates: bool = True   # normalized boxes on the occurrences sheet
     images: bool = False       # a picture of each marked symbol
+    checks: bool = True        # sheet with the drawing checks, when there are any
 
     @field_validator("statuses")
     @classmethod
@@ -39,8 +40,22 @@ class ExportOptions(BaseModel):
         return list(dict.fromkeys(statuses))
 
 
+class ExportRow(ReviewRow):
+    attention: str = Field(default="", max_length=500)  # why the workspace asks for a second look
+
+
+class CheckLine(BaseModel):
+    """A drawing check as shown in the workspace (frontend/src/checks.ts finds them)."""
+    severity: Literal["problem", "check", "info"]
+    title: str = Field(max_length=200)
+    text: str = Field(max_length=2000)
+    tags: list[str] = Field(default_factory=list, max_length=5000)
+    dismissed: bool = False
+
+
 class ExportRequest(BaseModel):
-    rows: list[ReviewRow] = Field(max_length=5000)
+    rows: list[ExportRow] = Field(max_length=5000)
+    checks: list[CheckLine] = Field(default_factory=list, max_length=5000)
     options: ExportOptions = Field(default_factory=ExportOptions)
 
 
@@ -54,17 +69,16 @@ def normalized(tag: str) -> str:
 
 
 def prefix(tag: str) -> str:
-    match = re.match(r"[A-Z]+", tag.strip().upper())
-    return match.group(0) if match else "Other"
+    return letters(tag) or "Other"
 
 
 def instrument_type(tag: str) -> str:
-    letters = prefix(tag)
-    if letters == "I":
+    code = prefix(tag)
+    if code == "I":
         return "Interlock"
-    if len(letters) >= 2 and letters.endswith("V"):
+    if len(code) >= 2 and code.endswith("V"):
         return "Valve"
-    return TYPES.get(letters[0], "Other")
+    return TYPES.get(code[0], "Other")
 
 
 def natural_key(text: str):
@@ -73,7 +87,7 @@ def natural_key(text: str):
 
 def selected(rows: list[ReviewRow], options: ExportOptions) -> list[ReviewRow]:
     pages = set(options.pages) if options.pages else None
-    return [row for row in rows if row.status in options.statuses and (pages is None or row.page in pages)]
+    return [row for row in rows if not row.in_table and row.status in options.statuses and (pages is None or row.page in pages)]
 
 
 def position(row: ReviewRow):
@@ -130,33 +144,45 @@ def text(sheet: Worksheet, *columns: int):
         sheet.cell(sheet.max_row, column).data_type = "s"
 
 
+def joined(values) -> str:
+    """Distinct non-empty values in order, for a cell that covers several locations."""
+    return "; ".join(dict.fromkeys(value for value in values if value))
+
+
+def row_mounting(row: ReviewRow) -> str:
+    return mounting(row.symbol, row.tag, exact=row.details_edited)
+
+
 def instrument_sheet(sheet: Worksheet, groups, statuses: list[str]):
     sheet.title = "Instruments"
-    columns = ["Tag", "Type", "Description", "Occurrences", "Marked", "Unlocated", "Sheets",
+    columns = ["Tag", "Loop", "Type", "Description", "Mounted", "Connected to", "Notes", "Occurrences", "Marked", "Unlocated", "Sheets",
                *(STATUS_LABELS[status] for status in ("approved", "pending", "rejected") if status in statuses),
                "Found by", "Tag check"]
     sheet.append(columns)
-    style_header(sheet, 1, [18, 14, 32, 13, 10, 11, 10, *([11] * (len(columns) - 10)), 26, 22])
+    style_header(sheet, 1, [18, 10, 14, 32, 22, 28, 24, 13, 10, 11, 10, *([11] * (len(columns) - 13)), 26, 22])
     for tag, items in groups:
         counts = Counter(row.status for row in items)
         sources = sorted({SOURCES[row.source] for row in items})
         sheet.append([
-            tag, instrument_type(tag), describe(letters(tag)) or "", len(items), sum(row.bbox is not None for row in items),
+            tag, loop(tag), instrument_type(tag), describe(letters(tag)) or "",
+            joined(map(row_mounting, items)), joined(row.connected_to for row in items), joined(row.note for row in items),
+            len(items), sum(row.bbox is not None for row in items),
             sum(row.bbox is None for row in items), ", ".join(str(page) for page in sorted({row.page for row in items})),
             *(counts[status] for status in ("approved", "pending", "rejected") if status in statuses), ", ".join(sources),
             check(tag) or "",
         ])
-        text(sheet, 1)
+        text(sheet, 1, 2, 6, 7)
     total = sheet.max_row + 1
-    sheet.append(["Total", f"{len(groups)} {'ID' if len(groups) == 1 else 'IDs'}", None, sum(len(items) for _, items in groups)])
+    sheet.append(["Total", f"{len(groups)} {'ID' if len(groups) == 1 else 'IDs'}", *([None] * 5), sum(len(items) for _, items in groups)])
     for cell in sheet[total]:
         cell.font = HEADER
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, total - 1)}"
 
 
 def occurrence_sheet(sheet: Worksheet, groups, options: ExportOptions, document: pymupdf.Document | None):
-    columns = ["Tag", "Type", "Location", "Sheet", "On drawing", "Review status", "Source", "Original tag", "Analysis areas"]
-    widths = [18, 14, 11, 8, 11, 14, 20, 18, 14]
+    columns = ["Tag", "Type", "Location", "Sheet", "On drawing", "Review status", "Source", "Original tag", "Analysis areas",
+               "Mounted", "Connected to", "Notes", "Needs a look"]
+    widths = [18, 14, 11, 8, 11, 14, 20, 18, 14, 22, 28, 24, 36]
     if options.coordinates:
         columns += ["Left", "Top", "Right", "Bottom"]
         widths += [9, 9, 9, 9]
@@ -174,11 +200,12 @@ def occurrence_sheet(sheet: Worksheet, groups, options: ExportOptions, document:
                 tag, instrument_type(tag), f"{index} of {len(items)}", row.page,
                 "Marked" if row.bbox else "Unlocated", STATUS_LABELS[row.status], SOURCES[row.source],
                 row.original_tag, ", ".join(map(str, row.regions)) or None,
+                row_mounting(row), row.connected_to, row.note, getattr(row, "attention", ""),
             ]
             if options.coordinates:
                 values += [round(value, 5) for value in row.bbox] if row.bbox else [None] * 4
             sheet.append(values)
-            text(sheet, 1, 8)
+            text(sheet, 1, 8, 11, 12, 13)
             if image_column and document is not None and row.bbox and images < MAX_IMAGES:
                 image = symbol_image(document[row.page - 1], row.bbox)
                 sheet.add_image(image, f"{get_column_letter(image_column)}{sheet.max_row}")
@@ -188,6 +215,20 @@ def occurrence_sheet(sheet: Worksheet, groups, options: ExportOptions, document:
                 cell.alignment = Alignment(vertical="center")
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, sheet.max_row)}"
     return images
+
+
+SEVERITIES = {"problem": "Problem", "check": "Check", "info": "Info"}
+
+
+def check_sheet(sheet: Worksheet, checks: list[CheckLine]):
+    sheet.append(["Level", "Check", "Finding", "Tags", "Status"])
+    style_header(sheet, 1, [11, 36, 70, 40, 12])
+    for line in checks:
+        sheet.append([SEVERITIES[line.severity], line.title, line.text, ", ".join(line.tags), "Dismissed" if line.dismissed else "Open"])
+        text(sheet, 3, 4)
+        for cell in sheet[sheet.max_row]:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+    sheet.auto_filter.ref = f"A1:E{sheet.max_row}"
 
 
 def summary_sheet(sheet: Worksheet, rows: list[ReviewRow], groups, options: ExportOptions, context: dict, images: int):
@@ -234,7 +275,8 @@ def summary_sheet(sheet: Worksheet, rows: list[ReviewRow], groups, options: Expo
 
 
 def make_workbook(rows: list[ReviewRow], options: ExportOptions | None = None,
-                  document: pymupdf.Document | None = None, context: dict | None = None) -> bytes:
+                  document: pymupdf.Document | None = None, context: dict | None = None,
+                  checks: list[CheckLine] | None = None) -> bytes:
     options = options or ExportOptions()
     context = context or {}
     chosen = selected(rows, options)
@@ -244,6 +286,8 @@ def make_workbook(rows: list[ReviewRow], options: ExportOptions | None = None,
     images = 0
     if options.occurrences:
         images = occurrence_sheet(workbook.create_sheet("Occurrences"), groups, options, document)
+    if options.checks and checks:
+        check_sheet(workbook.create_sheet("Drawing checks"), checks)
     if options.summary:
         summary_sheet(workbook.create_sheet("Summary"), chosen, groups, options, context, images)
     stream = BytesIO()

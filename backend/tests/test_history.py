@@ -38,13 +38,13 @@ class StoreTests(unittest.TestCase):
 
     def test_summary_counts_review_and_latest_run(self):
         self.store.add_drawing("a", "sheet.pdf", "hash-a", 1)
-        self.store.save_review("a", {"rows": [row(), row("PT-1", "approved"), row("PT-2", "rejected")], "ingested": []})
+        self.store.save_review("a", {"rows": [row(), row("PT-1", "approved"), row("PT-2", "rejected"), {**row("PT-3"), "in_table": True}], "ingested": []})
         self.store.save_run({"id": "r1", "drawing_id": "a", "status": "completed",
                              "tiles": [{"status": "completed"}, {"status": "skipped"}]})
         [item] = self.store.recent()
         self.assertEqual(item["name"], "sheet.pdf")
         self.assertEqual(item["counts"], {"pending": 1, "approved": 1, "rejected": 1})
-        self.assertEqual(item["unique"], 3)  # same rule as the register header
+        self.assertEqual((item["unique"], item["occurrences"]), (2, 2))  # same rule as the register header
         self.assertEqual(item["analysis"], {"status": "completed", "areas": 2, "done": 2})
 
     def test_duplicates_match_on_content_hash(self):

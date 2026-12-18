@@ -38,7 +38,7 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - False positives: tag references in the nozzle table text (3 of 10 rows this run). These inflate occurrence counts.
 - Phase 6 inputs: tell the prompt to ignore tags in tables, notes and legends; define interlocks and tagged valves as in scope; filter bare-number tags. Re-run the full benchmark after each prompt change (~$0.22).
 - Valves for later (user, 17 December 2026; note only, not built yet): the detector finds the bubble instruments well; untagged/tagged valve symbols on the lines (control valves, PSV, SDV, manual valves) are mostly missed. Add valve coverage in a later phase for better marks.
-- Nozzle-table false positives (PIT-30101, PIT-30102, PG-30105 read from the nozzle list at about x=0.08, y=0.92) show up as a genuine second "location"; Phase 6 prompt fix should remove them.
+- Nozzle-table false positives (PIT-30101, PIT-30102, PG-30105 read from the nozzle list at about x=0.08, y=0.92) show up as a genuine second "location"; Phase 6 prompt fix should remove them. Reviews that still hold such rows are handled by `in_table` on the row: set automatically when a box sits on a read table entry with the same tag (`markTableRows`), switchable by the engineer, and left out of counts, checks, history totals and the export.
 
 ## Phase 6 benchmark (17 December 2026, assessment drawing, claude-sonnet-5-5)
 
@@ -50,6 +50,7 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - Lesson: the reply filter must not live on the shared `Instrument` model; `ReviewRow` inherits it, and saved reviews with odd tags would fail to save.
 - Conflict workflow (user request, 17 December 2026): header "N conflicts · next ›" steps through disputed locations; **Keep <tag>** rejects the other reading (one undo step). Known gap: a misread with no second reading (LSLL-30112 read on the I-30112 diamond beside the real LSLL) is not a conflict and stays a silent duplicate location.
 - Deep-zoom memory and "boxes painted solid" glitch (user report): boxes were an SVG inside the CSS-scaled sheet, so Chrome rasterized a layer tens of thousands of pixels wide. Boxes now draw in a viewport-sized SVG; focus zoom is animated in JS (rAF) so both layers move together; the 6000 px detail render is loaded only for the magnifier. Headless measurement at 1000% zoom: about 870 MB → 600 MB for the tab, flat while hovering.
+- Trails of highlight boxes while moving (user report): two rows shared an id, because ids ended in the row count, which shrinks when a second analysis replaces pending rows. React then left stale boxes behind, and one click changed both rows. Ids are now random; `repairIds` in `review.ts` fixes saved reviews and their undo history on open.
 
 
 ## Deliverables (started 17 December 2026)
@@ -58,3 +59,13 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - Verified from a clean `git clone` on Windows (setup.cmd, setup.sh in Git Bash, run.cmd, run.sh) and with `docker compose up --build` (no `.env` needed to boot). Not run on real macOS/Linux.
 - `NOTE.md` is the one-page note. Update its results table and "would not trust" list as phases land (other drawings, line/equipment/valve lists).
 - Recording: the user records it later.
+
+## Phase 7: details, agreement, drawing checks (18 December 2026)
+
+- One request per area now returns symbol shape, connected_to and note per instrument, plus `table_entries` (nozzle list rows that name an instrument). Input about 135,600 tokens, output about 7,500, $0.21-0.34 per assessment run.
+- Assessment drawing: 74 of 74 in two runs. OPEN100 sheets: 21-22 of 22 and 39 of 39. Old prompt on synthetic sheets: all valves, 21 of 33 and 26 of 29 "instruments"; most misses on pid269 are STA boxes without a number. pid227 and open6 are still unseen; keep them for the final check.
+- Lesson: the I-30112 misses were not the model's fault alone. A signal line is drawn exactly over the "I". Telling the prompt so, and adding "I-" in code when the shape is a plain diamond, fixed it.
+- `circle_line` is unreliable when a signal line crosses a bubble, so T/E/G/valve and position codes always count as field-mounted unless the engineer says otherwise.
+- Conflicts also use containment now, unless one area reported both boxes (then it saw two symbols).
+- Placeholders such as FCV-XXX are kept. Checks live only in `frontend/src/checks.ts`; the export request carries them to Excel.
+- Phase 2 next: line list and equipment list.

@@ -1,4 +1,5 @@
 import type { ReviewRow } from "./review";
+import { tagLetters } from "./tags";
 
 export type ColorMode = "type" | "status";
 export type Category = { key: string; label: string; color: string };
@@ -29,7 +30,7 @@ export function normalizedTag(tag: string) {
 }
 
 export function tagPrefix(tag: string) {
-  return tag.trim().toUpperCase().match(/^[A-Z]+/)?.[0] ?? "Other";
+  return tagLetters(tag) || "Other";
 }
 
 /** A rough measured-variable reading of the prefix. The full tag dictionary comes later. */

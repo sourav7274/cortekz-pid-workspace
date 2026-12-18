@@ -142,13 +142,15 @@ class Store:
 
 def summary(row: sqlite3.Row) -> dict:
     review = json.loads(row["review"]) if row["review"] else {}
-    rows = review.get("rows", [])
+    # Tags that are only printed in a table are not instruments on the drawing.
+    rows = [item for item in review.get("rows", []) if not item.get("in_table")]
     counts = {"pending": 0, "approved": 0, "rejected": 0}
     for item in rows:
         if item.get("status") in counts:
             counts[item["status"]] += 1
-    # Counted like the register header: every row, whatever its review status.
-    tags = {str(item.get("tag", "")).upper().replace("-", "").replace(" ", "") for item in rows}
+    # Counted like the register header: everything the engineer has not rejected.
+    live = [item for item in rows if item.get("status") != "rejected"]
+    tags = {str(item.get("tag", "")).upper().replace("-", "").replace(" ", "") for item in live}
     run = json.loads(row["run"]) if row["run"] else None
     return {
         "id": row["id"],
@@ -157,7 +159,7 @@ def summary(row: sqlite3.Row) -> dict:
         "created_at": row["created_at"],
         "opened_at": row["opened_at"],
         "reviewed_at": row["reviewed_at"],
-        "occurrences": len(rows),
+        "occurrences": len(live),
         "unique": len(tags - {""}),
         "counts": counts,
         "analysis": run and {

@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { groupRows, statusCounts, type PrefixGroup, type TagGroup } from "./instruments";
-import type { ReviewRow } from "./review";
-import { checkTag, describeCode } from "./tags";
+import { groupRows, normalizedTag, statusCounts, type PrefixGroup, type TagGroup } from "./instruments";
+import { counted, weak, type ReviewRow, type SymbolShape } from "./review";
+import { MOUNTING, checkTag, describeCode, loopOf, mounting } from "./tags";
 
 export type Selection = { kind: "group"; key: string } | { kind: "tag"; key: string };
-type Update = Partial<Pick<ReviewRow, "tag" | "status">>;
+type Update = Partial<Pick<ReviewRow, "tag" | "status" | "symbol" | "connected_to" | "note" | "details_edited" | "in_table">>;
+export type View = "instruments" | "checks";
+type Edit = { key: string; ids: string[]; value: string; label: string; details?: { symbol: SymbolShape | ""; connected_to: string; note: string }; before?: string };
+
+const MOUNTS: SymbolShape[] = ["circle", "circle_line", "circle_in_square", "diamond_in_square", "diamond"];
+/** The mounting choice a row's shape stands for; a valve is field-mounted like a plain bubble. */
+const mountChoice = (row?: ReviewRow): SymbolShape | "" => {
+  const place = row && mounting(row.symbol, row.tag, row.details_edited);
+  return MOUNTS.find((shape) => MOUNTING[shape] === place) ?? "";
+};
+const distinct = (values: (string | undefined)[]) => [...new Set(values.filter(Boolean))].join("; ");
 
 export const DRAWER_HEADER = 52;
 
@@ -28,12 +38,13 @@ function conflictCount(disputed: Map<string, ReviewRow[]>) {
 }
 
 /** Review hints from the tag dictionary and from disagreeing reads. */
-function TagFlags({ tag, disputed }: { tag: string; disputed: boolean }) {
-  const problem = checkTag(tag);
+function TagFlags({ tag, disputed, short, single }: { tag: string; disputed: boolean; short?: string; single: boolean }) {
+  const problem = checkTag(tag) ?? short;
   return (
     <>
       {problem && <span className="pill bg-amber-500/12 text-amber-700 dark:text-amber-300" title={`${problem}. Check the tag against the drawing.`}>Check tag</span>}
       {disputed && <span className="pill bg-red-500/12 text-red-700 dark:text-red-300" title="Another reading exists at the same place. Open the locations to compare.">Conflict</span>}
+      {single && <span className="pill bg-amber-500/12 text-amber-700 dark:text-amber-300" title="Only some of the areas that show this symbol reported it. Check it against the drawing.">Seen once</span>}
     </>
   );
 }
@@ -61,7 +72,7 @@ function Chevron({ open, label, onClick }: { open: boolean; label: string; onCli
 export function ResultsDrawer({
   rows, selection, focusedId, expanded, onToggle, onExpandAll, size, onResize, maxSize, layout, searchRef,
   onSelectGroup, onSelectTag, onSelectOccurrence, onUpdate, onDelete, onAddLocation, onPlace, onAddUnlocated, history, empty,
-  disputed, onResolve, onNextConflict,
+  disputed, onResolve, onNextConflict, agreement, short, attention, connection, view, onView, checkCount, checks, onMessage,
 }: {
   rows: ReviewRow[];
   selection?: Selection;
@@ -91,16 +102,33 @@ export function ResultsDrawer({
   /** Keep one reading of a disputed symbol and reject the others. */
   onResolve: (keep: ReviewRow, reject: ReviewRow[]) => void;
   onNextConflict: () => void;
+  /** How many areas reported a symbol, of those that had it in view. */
+  agreement: (row: ReviewRow) => { seen: number; of: number } | null;
+  /** Tags whose number looks cut short, by normalized tag. */
+  short: Map<string, string>;
+  /** Rows worth a second look, with the reasons. */
+  attention: Map<string, string[]>;
+  connection: (row: ReviewRow) => string;
+  view: View;
+  onView: (view: View) => void;
+  checkCount: number;
+  checks: ReactNode;
+  /** Tell the engineer why something can't be done, with a way forward. */
+  onMessage: (title: string, detail: string, action?: { label: string; onClick: () => void }) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [edit, setEdit] = useState<{ key: string; ids: string[]; value: string }>();
+  const [edit, setEdit] = useState<Edit>();
+  const [onlyAttention, setOnlyAttention] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const resize = useRef<{ start: number; size: number }>(undefined);
   const side = layout === "side";
   const minSize = side ? SIDE_STRIP : DRAWER_HEADER;
-  const groups = groupRows(rows, query);
+  const attentionRows = onlyAttention ? rows.filter((row) => attention.has(row.id)) : rows;
+  const groups = groupRows(attentionRows, query);
+  const filtered = Boolean(query) || onlyAttention;
   const tags = groups.reduce((sum, group) => sum + group.tags.length, 0);
-  const counts = statusCounts(rows);
+  const counts = statusCounts(rows.filter((row) => !row.in_table));
+  const countOf = (items: ReviewRow[]) => items.filter(counted).length;
   const collapsed = size <= minSize + 4;
   const restored = Math.min(Math.max(side ? 420 : 280, maxSize * 0.4), maxSize);
   const maximized = size >= maxSize - 2;
@@ -116,30 +144,63 @@ export function ResultsDrawer({
     return () => cancelAnimationFrame(frame);
   }, [revealKey]);
 
+  // The last row needing a look was handled: go back to the full list.
+  useEffect(() => { if (!attention.size) setOnlyAttention(false); }, [attention.size]);
+
   function editor(key: string, ids: string[]) {
     if (edit?.key !== key) return null;
+    const details = edit.details;
+    const setDetails = (change: Partial<NonNullable<Edit["details"]>>) => details && setEdit({ ...edit, details: { ...details, ...change } });
     return (
-      <form className="flex items-center gap-1.5" onClick={(event) => event.stopPropagation()} onSubmit={(event) => {
+      <form className="flex flex-wrap items-center gap-1.5" onClick={(event) => event.stopPropagation()} onSubmit={(event) => {
         event.preventDefault();
         const tag = edit.value.trim();
         if (!tag) return;
-        onUpdate(ids, { tag, status: "approved" });
+        const changed = details && JSON.stringify(details) !== edit.before;
+        // Only pending rows change, and they stay pending: approving is a separate step.
+        const open = rows.filter((row) => ids.includes(row.id) && row.status === "pending");
+        const renamed = open.some((row) => row.tag !== tag);
+        if (open.length && (renamed || changed)) onUpdate(open.map((row) => row.id), {
+          ...(renamed ? { tag } : {}),
+          ...(changed ? { symbol: details.symbol || null, connected_to: details.connected_to.trim(), note: details.note.trim(), details_edited: true } : {}),
+        });
         setEdit(undefined);
       }}>
         <input autoFocus className="control h-7 w-36 px-2 py-0 font-mono text-xs" aria-label="Corrected tag" maxLength={80} required
           value={edit.value} onChange={(event) => setEdit({ ...edit, value: event.target.value })}
           onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setEdit(undefined); } }} />
+        {details && <>
+          <select className="control h-7 px-1.5 py-0 text-xs" aria-label="Mounted" value={details.symbol} onChange={(event) => setDetails({ symbol: event.target.value as SymbolShape | "" })}>
+            <option value="">Mounting unknown</option>
+            {MOUNTS.map((shape) => <option key={shape} value={shape}>{MOUNTING[shape]}</option>)}
+          </select>
+          <input className="control h-7 w-44 px-2 py-0 text-xs" aria-label="Connected to" placeholder="Connected to" maxLength={200}
+            value={details.connected_to} onChange={(event) => setDetails({ connected_to: event.target.value })} />
+          <input className="control h-7 w-44 px-2 py-0 text-xs" aria-label="Notes" placeholder="Notes" maxLength={500}
+            value={details.note} onChange={(event) => setDetails({ note: event.target.value })} />
+        </>}
         <button className="mini-button" type="submit" disabled={!edit.value.trim()}>Save</button>
         <button className="mini-button" type="button" onClick={() => setEdit(undefined)}>Cancel</button>
       </form>
     );
   }
 
-  function actions(key: string, label: string, items: ReviewRow[], tag?: TagGroup) {
+  /** Open the edit form, replacing one left open elsewhere unless it has unsaved changes. */
+  function startEdit(next: Edit) {
+    const dirty = edit && (edit.value !== edit.label || (edit.details && JSON.stringify(edit.details) !== edit.before));
+    if (!dirty) { setEdit(next); return; }
+    onMessage(`Unsaved changes to ${edit.label}`, `Save or cancel them before editing ${next.label}.`,
+      { label: "Discard changes", onClick: () => setEdit(next) });
+  }
+
+  function actions(key: string, label: string, all: ReviewRow[], tag?: TagGroup) {
+    const location = !tag && key === all[0]?.id ? all[0] : undefined;
+    const items = location ? all : all.filter((row) => !row.in_table);
+    if (!items.length) return null;
     const live = items.filter((row) => row.status !== "rejected");
     const pending = items.filter((row) => row.status === "pending");
-    if (edit?.key === key) return editor(key, live.map((row) => row.id));
-    const all = items.length > 1 ? " all" : "";
+    if (edit?.key === key) return editor(key, edit.ids);
+    const every = items.length > 1 ? " all" : "";
     const single = !tag && items.length === 1 ? items[0] : undefined;
     // The side panel is narrow, so actions become icon buttons there.
     const button = (text: string, icon: string, onClick: () => void, extra = "", disabled = false) => (
@@ -148,16 +209,40 @@ export function ResultsDrawer({
         {side ? <span aria-hidden="true">{icon}</span> : text}
       </button>
     );
+    // Approved rows are locked. The button still answers a click, to say how to change one.
+    const locked = (name: string, approved: ReviewRow[]) => {
+      const ids = approved.map((row) => row.id);
+      const own = approved.every((row) => row.source === "manual");
+      return (
+        <button className={`mini-button cursor-not-allowed opacity-40 ${side ? "w-7 px-0" : ""}`} aria-disabled="true" aria-label={`Edit ${name}`}
+          title={own ? "Approved. Move it back to pending to edit it." : "Approved. Reject it first to edit it."}
+          onClick={() => own
+            ? onMessage(`${name} is approved`, "Move it back to pending to edit it, then approve it again.",
+              { label: "Move to pending", onClick: () => onUpdate(ids, { status: "pending" }) })
+            : onMessage(`${name} is approved`, "To change it, reject it, then restore it. It becomes pending, so you can edit it and approve it again.",
+              { label: "Reject", onClick: () => onUpdate(ids, { status: "rejected" }) })}>
+          {side ? <span aria-hidden="true">✎</span> : "Edit"}
+        </button>
+      );
+    };
     return (
       <span className={`row-actions flex justify-end ${side ? "gap-0" : "gap-1"}`} onClick={(event) => event.stopPropagation()}>
-        {live.length === 0 ? (
+        {location?.in_table ? (
+          button("Count as a symbol", "↺", () => onUpdate([location.id], { in_table: false }))
+        ) : live.length === 0 ? (
           button("Restore", "↺", () => onUpdate(items.map((row) => row.id), { status: "pending" }))
         ) : (
           <>
             {tag && button("Add location", "+", () => onAddLocation(tag))}
             {single?.bbox === null && button("Mark on drawing", "⌖", () => onPlace(single), "text-accent")}
-            {pending.length > 0 && button(`Approve${all}`, "✓", () => onUpdate(pending.map((row) => row.id), { status: "approved" }), "text-success")}
-            {button("Edit", "✎", () => setEdit({ key, ids: live.map((row) => row.id), value: label }), "", Boolean(edit))}
+            {location?.bbox && button("Only in a table", "▤", () => onUpdate([location.id], { in_table: true }))}
+            {pending.length > 0 && button(`Approve${every}`, "✓", () => onUpdate(pending.map((row) => row.id), { status: "approved" }), "text-success")}
+            {(location || tag) && (pending.length > 0 ? button("Edit", "✎", () => {
+              const details = {
+                symbol: mountChoice(pending.find((row) => row.symbol)), connected_to: distinct(pending.map(connection)), note: distinct(pending.map((row) => row.note)),
+              };
+              startEdit({ key, ids: pending.map((row) => row.id), value: label, label, details, before: JSON.stringify(details) });
+            }) : locked(label, live))}
             {single?.source === "manual"
               ? button("Delete", "⌫", () => onDelete([single.id]), "text-danger")
               : button(`Reject${live.length > 1 ? " all" : ""}`, "✕", () => onUpdate(live.map((row) => row.id), { status: "rejected" }), "text-danger")}
@@ -166,6 +251,29 @@ export function ResultsDrawer({
       </span>
     );
   }
+
+  /** Mounting, connection and notes, over the locations that count. */
+  function facts(items: ReviewRow[]) {
+    const live = items.filter(counted);
+    const used = live.length ? live : items;
+    return {
+      mounted: distinct(used.map((row) => mounting(row.symbol, row.tag, row.details_edited))),
+      connected: distinct(used.map(connection)),
+      note: distinct(used.map((row) => row.note)),
+    };
+  }
+  const factCells = (items?: ReviewRow[]) => {
+    if (side) return null;
+    const value = items && facts(items);
+    return (["mounted", "connected", "note"] as const).map((key) => (
+      <td key={key} className="max-w-52 truncate px-3 py-1.5 text-xs" title={value?.[key] || undefined}>{value?.[key]}</td>
+    ));
+  };
+  const factLine = (items: ReviewRow[]) => {
+    const { mounted, connected, note } = facts(items);
+    const text = [mounted, connected, note].filter(Boolean).join(" · ");
+    return side && text ? <span className="mt-0.5 block text-xs leading-snug text-body">{text}</span> : null;
+  };
 
   const handle = (
     <div className={`drawer-handle absolute z-10 ${side ? "inset-y-0 -left-1.5 w-3 cursor-col-resize" : "inset-x-0 -top-1.5 h-3 cursor-row-resize"}`}
@@ -196,7 +304,7 @@ export function ResultsDrawer({
 
   const summary = (
     <span className="text-xs text-body">
-      {new Set(rows.map((row) => row.tag.toUpperCase().replace(/[\s-]/g, ""))).size} unique · {rows.length} occurrences
+      {new Set(rows.filter(counted).map((row) => normalizedTag(row.tag))).size} unique · {countOf(rows)} occurrences
       {counts.pending > 0 && ` · ${counts.pending} pending`}
     </span>
   );
@@ -208,7 +316,7 @@ export function ResultsDrawer({
         {handle}
         <button className="tool-button size-8" title="Show register" aria-label="Show register" onClick={toggle}>‹</button>
         <button className="mt-2 flex flex-1 items-start justify-center text-sm font-semibold [writing-mode:vertical-rl]" onClick={toggle} aria-expanded={false}>
-          Instruments · {rows.length}
+          Instruments · {countOf(rows)}
         </button>
       </section>
     );
@@ -224,13 +332,33 @@ export function ResultsDrawer({
           <h2 className="text-sm font-semibold">Instruments</h2>
           {summary}
         </button>
+        <div className="flex rounded-md bg-canvas p-0.5 text-xs" role="group" aria-label="Register view">
+          {(["instruments", "checks"] as const).map((item) => (
+            <button key={item} className={`rounded px-2 py-1 font-medium ${view === item ? "bg-surface shadow-sm" : "text-body"}`} aria-pressed={view === item}
+              onClick={() => { onView(item); if (collapsed) onResize(restored); }}>
+              {item === "instruments" ? "List" : <>Checks{checkCount > 0 && <span className="ml-1 font-mono tabular-nums">{checkCount}</span>}</>}
+            </button>
+          ))}
+        </div>
+        {view === "instruments" && attention.size > 0 && (
+          <button className={`pill font-medium ${onlyAttention ? "bg-amber-500 text-black" : "bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"}`}
+            aria-pressed={onlyAttention} title="Show only rows with a conflict, an unusual tag, or a symbol that one area missed"
+            onClick={() => setOnlyAttention(!onlyAttention)}>
+            Needs a look · {attention.size}{onlyAttention && " ×"}
+          </button>
+        )}
+        {view === "instruments" && !attention.size && rows.length > 0 && (
+          <span className="pill bg-canvas text-body" title="The app found no conflicts, unusual tags or symbols that an area missed. Pending rows still need your approval.">
+            ✓ No doubtful reads
+          </span>
+        )}
         {disputed.size > 0 && (
           <button className="pill bg-red-500/12 font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300"
             title="Symbols that overlapping areas read as different tags. Show the next one." onClick={onNextConflict}>
             {conflictCount(disputed)} {conflictCount(disputed) === 1 ? "conflict" : "conflicts"} · next ›
           </button>
         )}
-        <label className={`relative min-w-40 flex-1 ${side ? "order-last basis-full" : "ml-auto sm:max-w-72"}`}>
+        <label hidden={view === "checks"} className={`relative min-w-40 flex-1 ${side ? "order-last basis-full" : "ml-auto sm:max-w-72"}`}>
           <span className="sr-only">Search instrument IDs</span>
           <input ref={searchRef} className="control h-8 w-full py-0 pr-14 font-mono text-xs" placeholder="Search ID…" value={query}
             onFocus={() => { if (collapsed) onResize(restored); }}
@@ -249,7 +377,7 @@ export function ResultsDrawer({
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
           <button className="mini-button" title="Add an instrument without marking it" onClick={onAddUnlocated}>+ Add{side ? "" : " instrument"}</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
-          <button className="mini-button" disabled={!groups.length} onClick={() => onExpandAll(groups.map((group) => `group:${group.key}`))}>Expand all</button>
+          <button className="mini-button" disabled={!groups.length || view === "checks"} onClick={() => onExpandAll(groups.map((group) => `group:${group.key}`))}>Expand all</button>
           <button className="mini-button" disabled={!expanded.size} onClick={() => onExpandAll(null)}>Collapse all</button>
           <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
           <button className="tool-button" title={collapsed ? "Show register" : "Minimize register"} aria-label={collapsed ? "Show register" : "Minimize register"}
@@ -261,23 +389,29 @@ export function ResultsDrawer({
 
       {!collapsed && (
         <div ref={body} className="min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
-          {rows.length === 0 ? empty : groups.length === 0 ? (
+          {view === "checks" ? checks : rows.length === 0 ? empty : groups.length === 0 ? (
             <p className="p-6 text-sm text-body">No instrument IDs match “{query}”.</p>
           ) : (
-            <table className="w-full border-collapse text-left text-sm">
+            <table className={`w-full border-collapse text-left text-sm ${side ? "table-fixed" : ""}`}>
               <thead className="sticky top-0 z-[1] bg-surface text-xs text-body shadow-[0_1px_0_var(--color-line)]">
                 <tr>
                   <th scope="col" className="px-4 py-2 font-medium">Type / ID / location</th>
-                  {!side && <th scope="col" className="w-28 px-3 py-2 text-right font-medium">Unique IDs</th>}
+                  {!side && <>
+                    <th scope="col" className="w-20 px-3 py-2 font-medium">Loop</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Mounted</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Connected to</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Notes</th>
+                    <th scope="col" className="w-24 px-3 py-2 text-right font-medium">Unique IDs</th>
+                  </>}
                   <th scope="col" className={`${side ? "w-14" : "w-28"} px-3 py-2 text-right font-medium`}>{side ? "Occ." : "Occurrences"}</th>
-                  <th scope="col" className={`${side ? "" : "w-56"} px-3 py-2 font-medium`}>Review</th>
-                  <th scope="col" className={`${side ? "" : "w-64"} px-4 py-2 text-right font-medium`}><span className="sr-only">Actions</span></th>
+                  <th scope="col" className={`${side ? "w-26" : "w-56"} px-3 py-2 font-medium`}>Review</th>
+                  <th scope="col" className={`${side ? "w-34" : "w-64"} px-4 py-2 text-right font-medium`}><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
                 {groups.map((group) => {
                   const groupKey = `group:${group.key}`;
-                  const groupOpen = expanded.has(groupKey) || Boolean(query);
+                  const groupOpen = expanded.has(groupKey) || filtered;
                   const groupRowsList = group.tags.flatMap((tag) => tag.occurrences);
                   const groupSelected = selection?.kind === "group" && selection.key === group.key;
                   return [
@@ -294,10 +428,11 @@ export function ResultsDrawer({
                           </span>
                         </span>
                       </td>
+                      {!side && <td colSpan={4} />}
                       {!side && <td className="px-3 py-1.5 text-right font-mono tabular-nums">{group.tags.length}</td>}
-                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{group.occurrences}</td>
-                      <td className="px-3 py-1.5"><StatusSummary rows={groupRowsList} /></td>
-                      <td className="px-4 py-1.5">{actions(groupKey, group.prefix, groupRowsList)}</td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{countOf(groupRowsList)}</td>
+                      <td className="px-3 py-1.5"><StatusSummary rows={groupRowsList.filter((row) => !row.in_table)} /></td>
+                      <td className={side ? "px-2 py-1.5" : "px-4 py-1.5"}>{actions(groupKey, group.prefix, groupRowsList)}</td>
                     </tr>,
                     ...(!groupOpen ? [] : group.tags.flatMap((tag) => {
                       const tagKey = `tag:${tag.key}`;
@@ -310,17 +445,21 @@ export function ResultsDrawer({
                           <td className="py-1.5 pr-2 pl-9">
                             <span className="flex items-center gap-1.5">
                               <Chevron open={tagOpen} label={`${tagOpen ? "Hide" : "Show"} locations of ${tag.tag}`} onClick={() => onToggle(tagKey)} />
-                              {edit?.key === tagKey ? editor(tagKey, tag.occurrences.filter((row) => row.status !== "rejected").map((row) => row.id))
+                              {edit?.key === tagKey ? editor(tagKey, edit.ids)
                                 : <span className={`font-mono font-medium ${tag.occurrences.every((row) => row.status === "rejected") ? "text-body line-through" : "text-accent"}`}>{tag.tag}</span>}
-                              {edit?.key !== tagKey && <TagFlags tag={tag.tag} disputed={tag.occurrences.some((row) => disputed.has(row.id))} />}
+                              {edit?.key !== tagKey && <TagFlags tag={tag.tag} disputed={tag.occurrences.some((row) => disputed.has(row.id))}
+                                short={short.get(tag.key)} single={tag.occurrences.some((row) => !row.in_table && row.status === "pending" && weak(agreement(row)))} />}
                             </span>
+                            {edit?.key !== tagKey && <span className="block pl-7">{factLine(tag.occurrences)}</span>}
                           </td>
+                          {!side && <td className="px-3 py-1.5 font-mono text-xs">{loopOf(tag.tag)}</td>}
+                          {factCells(tag.occurrences)}
                           {!side && <td className="px-3 py-1.5" />}
-                          <td className="px-3 py-1.5 text-right font-mono tabular-nums">{tag.occurrences.length}</td>
-                          <td className="px-3 py-1.5"><StatusSummary rows={tag.occurrences} /></td>
-                          <td className="px-4 py-1.5">{edit?.key === tagKey ? null : actions(tagKey, tag.tag, tag.occurrences, tag)}</td>
+                          <td className="px-3 py-1.5 text-right font-mono tabular-nums">{countOf(tag.occurrences)}</td>
+                          <td className="px-3 py-1.5"><StatusSummary rows={tag.occurrences.filter((row) => !row.in_table)} /></td>
+                          <td className={side ? "px-2 py-1.5" : "px-4 py-1.5"}>{edit?.key === tagKey ? null : actions(tagKey, tag.tag, tag.occurrences, tag)}</td>
                         </tr>,
-                        ...(!tagOpen ? [] : tag.occurrences.map((row, index) => {
+                        ...(!tagOpen ? [] : [...tag.occurrences].sort((a, b) => Number(Boolean(a.in_table)) - Number(Boolean(b.in_table))).map((row, index) => {
                           const rowKey = row.id;
                           const focused = focusedId === row.id;
                           return (
@@ -330,9 +469,20 @@ export function ResultsDrawer({
                               <td className="py-1.5 pr-2 pl-[4.75rem]">
                                 {edit?.key === rowKey ? editor(rowKey, [row.id]) : (
                                   <span className="flex flex-wrap items-center gap-2">
-                                    <span className={row.status === "rejected" ? "text-body line-through" : ""}>Location {index + 1}</span>
+                                    <span className={row.status === "rejected" ? "text-body line-through" : ""}>{row.in_table ? "In a table" : `Location ${index + 1}`}</span>
                                     <span className="text-body">Sheet {row.page}</span>
                                     <span className="pill bg-canvas text-body">{row.source === "demo" ? "Offline example" : row.source === "manual" ? "Added by you" : "AI"}</span>
+                                    {(() => {
+                                      const value = agreement(row);
+                                      if (row.in_table || !value || value.of < 2) return null;
+                                      const doubt = weak(value);
+                                      return (
+                                        <span className={`pill ${doubt ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : "bg-success/10 text-success"}`}
+                                          title={doubt ? `${value.of} overlapping areas show this symbol but only ${value.seen} reported it.` : `${value.seen} of ${value.of} overlapping areas read this tag separately.`}>
+                                          {doubt ? "" : "✓ "}Seen {value.seen} of {value.of}
+                                        </span>
+                                      );
+                                    })()}
                                     {!row.bbox && <span className="pill bg-amber-500/12 text-amber-700 dark:text-amber-300" title="Not marked on the drawing">Unlocated</span>}
                                     {row.tag !== row.original_tag && <span className="text-body">read as <span className="font-mono">{row.original_tag}</span></span>}
                                     {disputed.has(row.id) && (() => {
@@ -355,11 +505,14 @@ export function ResultsDrawer({
                                     })()}
                                   </span>
                                 )}
+                                {edit?.key !== rowKey && !row.in_table && tag.occurrences.length > 1 && factLine([row])}
                               </td>
+                              {!side && <td />}
+                              {factCells(!row.in_table && tag.occurrences.length > 1 ? [row] : undefined)}
                               {!side && <td className="px-3 py-1.5" />}
                               <td className="px-3 py-1.5" />
-                              <td className="px-3 py-1.5"><StatusSummary rows={[row]} /></td>
-                              <td className="px-4 py-1.5">{edit?.key === rowKey ? null : actions(rowKey, row.tag, [row])}</td>
+                              <td className="px-3 py-1.5">{row.in_table ? <span className="pill bg-canvas text-body" title="The tag is printed in a table here. It is not a symbol, so it is not counted or exported.">Not counted</span> : <StatusSummary rows={[row]} />}</td>
+                              <td className={side ? "px-2 py-1.5" : "px-4 py-1.5"}>{edit?.key === rowKey ? null : actions(rowKey, row.tag, [row])}</td>
                             </tr>
                           );
                         })),
@@ -370,9 +523,10 @@ export function ResultsDrawer({
               </tbody>
               <tfoot className="sticky bottom-0 bg-surface text-xs shadow-[0_-1px_0_var(--color-line)]">
                 <tr>
-                  <td className="px-4 py-2 font-medium">Total{query && " (filtered)"}</td>
+                  <td className="px-4 py-2 font-medium">Total{filtered && " (filtered)"}</td>
+                  {!side && <td colSpan={4} />}
                   {!side && <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{tags}</td>}
-                  <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{groups.reduce((sum, group) => sum + group.occurrences, 0)}</td>
+                  <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{groups.reduce((sum, group) => sum + countOf(group.tags.flatMap((tag) => tag.occurrences)), 0)}</td>
                   <td colSpan={2} />
                 </tr>
               </tfoot>

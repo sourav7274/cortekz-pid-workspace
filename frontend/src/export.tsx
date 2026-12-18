@@ -11,10 +11,11 @@ export type ExportOptions = {
   summary: boolean;
   coordinates: boolean;
   images: boolean;
+  checks: boolean;
 };
 
 const DEFAULTS: ExportOptions = {
-  statuses: ["approved", "pending"], pages: null, occurrences: true, summary: true, coordinates: true, images: false,
+  statuses: ["approved", "pending"], pages: null, occurrences: true, summary: true, coordinates: true, images: false, checks: true,
 };
 const STORAGE = "cortekz-export";
 const STATUS_TEXT: Record<Status, { label: string; hint: string }> = {
@@ -34,9 +35,10 @@ function remembered(): ExportOptions {
   return DEFAULTS;
 }
 
+/** Without the extension; the dialog shows the file type separately. */
 export function exportFileName(drawingName: string) {
   const base = drawingName.replace(/\.[^.]+$/, "").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "");
-  return base ? `${base}-instruments.xlsx` : "instruments.xlsx";
+  return base ? `${base}-instruments` : "instruments";
 }
 
 function Check({ checked, disabled, onChange, children, hint }: {
@@ -54,9 +56,10 @@ function Check({ checked, disabled, onChange, children, hint }: {
   );
 }
 
-export function ExportDialog({ open, rows, pages, drawingName, busy, onExport, onClose }: {
+export function ExportDialog({ open, rows, findings, pages, drawingName, busy, onExport, onClose }: {
   open: boolean;
   rows: ReviewRow[];
+  findings: number;
   pages: number[];
   drawingName: string;
   busy: boolean;
@@ -83,7 +86,8 @@ export function ExportDialog({ open, rows, pages, drawingName, busy, onExport, o
   const unlocated = chosen.filter((row) => !row.bbox).length;
   const marked = chosen.length - unlocated;
   const pendingIncluded = options.statuses.includes("pending") && counts.pending > 0;
-  const name = fileName.trim().replace(/(\.xlsx)?$/i, ".xlsx");
+  const base = fileName.trim().replace(/(\.xlsx)+$/i, "").trim(); // in case the extension was typed as well
+  const name = `${base}.xlsx`;
 
   function toggleStatus(status: Status, on: boolean) {
     set({ statuses: on ? [...options.statuses, status] : options.statuses.filter((item) => item !== status) });
@@ -96,10 +100,10 @@ export function ExportDialog({ open, rows, pages, drawingName, busy, onExport, o
   }
 
   return (
-    <Modal open={open} labelledBy={`${id}-title`} onClose={onClose} width={560}>
+    <Modal open={open} labelledBy={`${id}-title`} onClose={onClose} width={760}>
       <form onSubmit={(event) => {
         event.preventDefault();
-        if (!chosen.length || busy) return;
+        if (!chosen.length || busy || !base) return;
         try { localStorage.setItem(STORAGE, JSON.stringify({ ...options, pages: null })); } catch { /* storage unavailable */ }
         onExport(options, name);
       }}>
@@ -144,7 +148,7 @@ export function ExportDialog({ open, rows, pages, drawingName, busy, onExport, o
 
         <fieldset className="mt-3">
           <legend className="mb-1 text-xs font-medium text-body">Workbook</legend>
-          <Check checked disabled hint="One row per ID with its occurrence count, sheets and review status">Instrument list</Check>
+          <Check checked disabled hint="One row per ID: loop, mounting, connection, notes, count and review status">Instrument list</Check>
           <Check checked={options.occurrences} onChange={(on) => set({ occurrences: on })} hint="One row per location on the drawing">Occurrences</Check>
           <div className={`ml-7 ${options.occurrences ? "" : "pointer-events-none opacity-50"}`} aria-disabled={!options.occurrences}>
             <Check checked={options.coordinates && options.occurrences} disabled={!options.occurrences} onChange={(on) => set({ coordinates: on })}
@@ -152,17 +156,29 @@ export function ExportDialog({ open, rows, pages, drawingName, busy, onExport, o
             <Check checked={options.images && options.occurrences} disabled={!options.occurrences || marked === 0} onChange={(on) => set({ images: on })}
               hint={`A picture of each marked symbol as evidence${marked ? ` · ${marked} ${marked === 1 ? "image" : "images"}, larger file` : ""}`}>Symbol images</Check>
           </div>
+          <Check checked={options.checks && findings > 0} disabled={!findings} onChange={(on) => set({ checks: on })}
+            hint={findings ? `${findings} ${findings === 1 ? "finding" : "findings"}, with dismissed ones marked` : "Nothing found on this drawing"}>Drawing checks</Check>
           <Check checked={options.summary} onChange={(on) => set({ summary: on })} hint="Totals by type, status and source, and analysis coverage">Summary</Check>
         </fieldset>
 
-        <label htmlFor={`${id}-name`} className="mt-4 mb-1.5 block text-xs font-medium text-body">File name</label>
-        <input id={`${id}-name`} className="control h-9 w-full font-mono text-sm" value={fileName} maxLength={120}
-          onChange={(event) => setFileName(event.target.value)} />
+        <div className="mt-4 flex gap-3">
+          <div className="min-w-0 flex-1">
+            <label htmlFor={`${id}-name`} className="mb-1.5 block text-xs font-medium text-body">File name</label>
+            <input id={`${id}-name`} className="control h-9 w-full font-mono text-sm" value={fileName} maxLength={120}
+              onChange={(event) => setFileName(event.target.value)} />
+          </div>
+          <div className="w-40 shrink-0">
+            <label htmlFor={`${id}-type`} className="mb-1.5 block text-xs font-medium text-body">File type</label>
+            <select id={`${id}-type`} className="control h-9 w-full cursor-not-allowed py-0 text-sm opacity-60" disabled value="xlsx" title="Excel is the only file type for now">
+              <option value="xlsx">Excel (.xlsx)</option>
+            </select>
+          </div>
+        </div>
 
         <div className="mt-5 flex items-center justify-end gap-2">
           {!chosen.length && <p className="mr-auto text-xs text-danger" role="alert">No rows match these choices.</p>}
           <button type="button" className="control" onClick={onClose}>Cancel</button>
-          <button type="submit" autoFocus className="primary" disabled={!chosen.length || busy || !fileName.trim()}>
+          <button type="submit" autoFocus className="primary" disabled={!chosen.length || busy || !base}>
             {busy ? "Preparing…" : `Export ${chosen.length} ${chosen.length === 1 ? "occurrence" : "occurrences"}`}
           </button>
         </div>
