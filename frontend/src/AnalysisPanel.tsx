@@ -8,7 +8,7 @@ export type AnalysisTile = {
   bbox: Box;
   status: "pending" | "completed" | "skipped" | "failed";
   error?: string;
-  result?: { instruments: Detection[]; table_entries?: TableEntry[]; lines?: ListedItem[]; equipment?: ListedItem[]; nozzles?: Omit<Nozzle, "page">[]; dropped?: number; usage: { input_tokens?: number; output_tokens?: number } };
+  result?: { instruments: Detection[]; table_entries?: TableEntry[]; lines?: ListedItem[]; equipment?: ListedItem[]; nozzles?: Omit<Nozzle, "page">[]; unreadable?: { bbox: Box }[]; dropped?: number; usage: { input_tokens?: number; output_tokens?: number } };
 };
 
 export type Analysis = {
@@ -91,13 +91,16 @@ const labels: Record<Analysis["status"], string> = {
   cancelled: "Analysis stopped",
 };
 
-export function AnalysisCard({ run, found, disabled, onStop, onRetry, onShowFailed, onDismiss }: {
+export function AnalysisCard({ run, found, unreadable, disabled, onStop, onRetry, onShowFailed, onShowUnreadable, onDismiss }: {
   run: Analysis;
   found: number;
+  /** Symbols too blurred to read, when there are enough to call the scan poor. */
+  unreadable: number;
   disabled: boolean;
   onStop: () => void;
   onRetry: () => void;
   onShowFailed: () => void;
+  onShowUnreadable: () => void;
   onDismiss: () => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -140,6 +143,13 @@ export function AnalysisCard({ run, found, disabled, onStop, onRetry, onShowFail
         <button className="mt-3 w-full rounded-md bg-danger/8 px-3 py-2 text-left text-xs text-danger hover:bg-danger/12" onClick={onShowFailed}>
           {failed.length} {failed.length === 1 ? "area" : "areas"} failed · <span className="underline">Show on drawing</span>
         </button>
+      )}
+      {unreadable > 0 && (
+        <div className="mt-3 rounded-md bg-danger/8 px-3 py-2 text-xs text-danger" role="alert">
+          <p className="font-semibold">Poor scan</p>
+          <p className="mt-0.5">{unreadable} symbols are too blurred to read, and tags that were read may have wrong digits. Check every tag against the drawing, or upload a sharper copy.</p>
+          <button className="mt-1 underline" onClick={onShowUnreadable}>Show unreadable symbols</button>
+        </div>
       )}
       {run.status === "cancelled" && unfinished > 0 && <p className="mt-3 text-xs text-body">{unfinished} areas were not analyzed. Results so far are kept.</p>}
       <div className="mt-3 flex flex-wrap gap-2">

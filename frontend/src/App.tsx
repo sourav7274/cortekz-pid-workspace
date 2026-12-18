@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AnalysisCard, ConfirmDialog, analysisActive, analysisProgress, failedTiles, type Analysis } from "./AnalysisPanel";
+import { AnalysisCard, ConfirmDialog, analysisActive, analysisProgress, failedTiles, type Analysis, type AnalysisTile } from "./AnalysisPanel";
 import { Canvas, type CanvasBox, type FocusRequest, type Tool } from "./Canvas";
 import { Spinner, Toast, type Notice } from "./feedback";
 import { categoryList, categoryOf, groupRows, normalizedTag, tagPrefix, type ColorMode, type PrefixGroup, type TagGroup } from "./instruments";
@@ -7,12 +7,13 @@ import { DRAWER_HEADER, ResultsDrawer, SIDE_STRIP, type Layout, type Selection, 
 import { ChecksPanel } from "./ChecksPanel";
 import { ListPanel } from "./ListPanel";
 import { nozzleText, nozzlesByEquipment, oddLines, partsOf } from "./lines";
-import { connectionOf, cutOffTags, drawingChecks, listChecks, uniqueEntries, type Finding } from "./checks";
+import { connectionOf, cutOffTags, drawingChecks, listChecks, POOR_SCAN, uniqueEntries, unreadableCheck, type Finding } from "./checks";
 import { checkTag } from "./tags";
 import { AddUnlocatedDialog, MarkForm, tagOutcome } from "./manual";
 import { ExportDialog, type ExportOptions } from "./export";
 import {
   agreement, applyChange, conflicts, diffRows, fillDetails, located, markTableRows, mergeDetections, mergeListed, newRowId, repairIds, weak, type Box, type Change, type Detection, type Kind, type ReviewRow,
+  unreadablePlaces,
 } from "./review";
 import { DuplicateUpload, uploadDrawing, validateDrawing, type Drawing, type UploadProgress } from "./upload";
 import {
@@ -80,6 +81,14 @@ function ToolButton({ active, label, shortcut, onClick, children }: {
       {children}
     </button>
   );
+}
+
+/** Merge what the given areas read into the register. */
+function addDetections(rows: ReviewRow[], tiles: AnalysisTile[]) {
+  return tiles.reduce((merged, { result, page, region }) => {
+    const withLines = mergeListed(mergeDetections(merged, result!.instruments, page, region, "live"), result!.lines ?? [], "line", page, region);
+    return mergeListed(withLines, result!.equipment ?? [], "equipment", page, region);
+  }, rows);
 }
 
 export function App() {
@@ -218,21 +227,36 @@ export function App() {
     return () => { live = false; };
   }, [drawing, opening, recentVersion]);
 
+  /** Areas whose results are not in the register yet. Each is handed out once. */
+  function takeNew(tiles: AnalysisTile[]) {
+    return tiles.filter((tile) => {
+      const key = `${tile.page}-${tile.region}`;
+      if (!tile.result || ingested.current.has(key)) return false;
+      ingested.current.add(key);
+      return true;
+    });
+  }
+
   function adoptSession(session: Session) {
     skipSave.current = true;
     setDrawing(session.drawing);
     setPageIndex(0);
     setImageFailed(false);
     const saved = repairIds(session.review?.rows ?? [], session.review?.undo ?? [], session.review?.redo ?? []);
-    setRows((session.analysis?.tiles ?? []).reduce(
-      (filled, tile) => tile.result ? fillDetails(filled, tile.result.instruments, tile.page) : filled, saved.rows));
+    const tiles = session.analysis?.tiles ?? [];
+    // Areas that finished while no tab was open are stored with the run but not in the review yet.
+    ingested.current = new Set(session.review?.ingested ?? []);
+    const missed = takeNew(tiles);
+    if (missed.length) skipSave.current = false;
+    const restored = addDetections(tiles.reduce(
+      (filled, tile) => tile.result ? fillDetails(filled, tile.result.instruments, tile.page) : filled, saved.rows), missed);
+    setRows(restored);
     setPast(saved.past);
     setFuture(saved.future);
     setDismissed(new Set(session.review?.dismissed ?? []));
     setFinding(undefined);
     setView("instruments");
     resetMarking();
-    ingested.current = new Set(session.review?.ingested ?? []);
     cancelledRun.current = undefined;
     setRun(session.analysis ?? undefined);
     setCardHidden(false);
@@ -242,6 +266,7 @@ export function App() {
     setHidden(new Set());
     setSaveState(session.review ? "saved" : "idle");
     setDrawingUrl(session.drawing.id);
+    return { count: restored.length, added: missed.length > 0 };
   }
 
   async function openDrawing(id: string, quiet = false) {
@@ -250,9 +275,10 @@ export function App() {
     await flushSave();
     try {
       const session = await fetchSession(id);
-      adoptSession(session);
-      if (!quiet) {
-        const count = session.review?.rows.length ?? 0;
+      const { count, added } = adoptSession(session);
+      if (added && !analysisActive(session.analysis ?? undefined)) {
+        setNotice({ kind: "success", title: "Analysis results added", detail: "The analysis finished while this drawing was closed." });
+      } else if (!quiet) {
         setNotice({ kind: "success", title: `Opened ${session.drawing.name}`, detail: count ? `${count} saved ${count === 1 ? "occurrence" : "occurrences"} restored.` : "No review saved yet." });
       }
     } catch (reason) {
@@ -474,18 +500,8 @@ export function App() {
         if (!response.ok) throw new Error("Could not refresh analysis status.");
         const next: Analysis = await response.json();
         if (disposed || cancelledRun.current === next.id) return;
-        const fresh = next.tiles.filter((tile) => {
-          const key = `${tile.page}-${tile.region}`;
-          if (!tile.result || ingested.current.has(key)) return false;
-          ingested.current.add(key);
-          return true;
-        });
-        if (fresh.length) {
-          setRows((current) => fresh.reduce((merged, { result, page, region }) => {
-            const withLines = mergeListed(mergeDetections(merged, result!.instruments, page, region, "live"), result!.lines ?? [], "line", page, region);
-            return mergeListed(withLines, result!.equipment ?? [], "equipment", page, region);
-          }, current));
-        }
+        const fresh = takeNew(next.tiles);
+        if (fresh.length) setRows((current) => addDetections(current, fresh));
         setRun((current) => current?.status === "cancelled" ? current : next);
         if (!analysisActive(next)) {
           const failures = failedTiles(next).length;
@@ -708,17 +724,21 @@ export function App() {
     }
     return found;
   }, [symbols, disputed, short, agreed]);
+  const unreadable = useMemo(() => unreadablePlaces((run?.tiles ?? []).flatMap((tile) =>
+    (tile.result?.unreadable ?? []).map(({ bbox }) => ({ page: tile.page, bbox }))), rows), [run, rows]);
+  const poorScan = !runActive && unreadable.length >= POOR_SCAN;
   const checkGroups = useMemo(() => {
-    if (!rows.length) return [];
+    if (!rows.length && !unreadable.length) return [];
     const rank = { problem: 0, check: 1, info: 2 };
-    return [...drawingChecks(instruments, tableEntries), ...listChecks(rows, nozzles)].sort((a, b) => rank[a.severity] - rank[b.severity]);
-  }, [rows, instruments, tableEntries, nozzles]);
+    return [...unreadableCheck(unreadable), ...drawingChecks(instruments, tableEntries), ...listChecks(rows, nozzles)].sort((a, b) => rank[a.severity] - rank[b.severity]);
+  }, [rows, instruments, tableEntries, nozzles, unreadable]);
   const checkTotal = checkGroups.reduce((sum, group) => sum + group.findings.length, 0);
   const openChecks = checkGroups.reduce((sum, group) => sum + group.findings.filter((item) => !dismissed.has(item.id)).length, 0);
   const unread = (run?.tiles ?? []).filter((tile) => tile.status === "pending" || tile.status === "failed").length;
   const checksCaveat = !run ? undefined
     : runActive ? "The analysis is still running, so some findings may clear up."
       : unread ? `${unread} ${unread === 1 ? "area was" : "areas were"} not read, so something listed as missing may be there.`
+        : poorScan ? "Poor scan: many tags are too blurred to read, and those that were read may have wrong digits. Check every tag against the drawing."
         : run.tiles.some((tile) => tile.result && !tile.result.table_entries) ? "This analysis is from an older version that didn't read tables or symbol shapes. Analyze again for the full checks."
           : undefined;
 
@@ -1102,7 +1122,19 @@ export function App() {
 
                 {run && !cardHidden && (
                   <div className="absolute top-3 right-3 z-10">
-                    <AnalysisCard run={run} found={detections} disabled={Boolean(busy)}
+                    <AnalysisCard run={run} found={detections} unreadable={poorScan ? unreadable.length : 0} disabled={Boolean(busy)}
+                      onShowUnreadable={() => {
+                        if (kind) { resetMarking(); clearSelection(); }
+                        setView("checks");
+                        // Open the register if it was minimized.
+                        if (side) setDrawerWidth((size) => size !== undefined && size <= SIDE_STRIP + 4 ? undefined : size);
+                        else setDrawerHeight((size) => size !== undefined && size <= DRAWER_HEADER + 4 ? undefined : size);
+                        setFinding(undefined);
+                        const places = unreadable.filter((item) => item.page === page.number);
+                        const shown = places.length ? places : unreadable.filter((item) => item.page === unreadable[0].page);
+                        if (shown[0].page !== page.number) setPageIndex(drawing.pages.findIndex((item) => item.number === shown[0].page));
+                        setFocus({ boxes: shown.map((item) => item.bbox), key: Date.now() });
+                      }}
                       onStop={() => void requestStop()}
                       onRetry={() => void startAnalysis(run.id)}
                       onShowFailed={() => {

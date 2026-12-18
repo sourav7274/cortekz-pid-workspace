@@ -135,6 +135,7 @@ Both work like the instrument list: click a row to see its places, then approve,
 
 The **Checks** view lists likely mistakes. Click one to see the place; **Dismiss** is saved with the review. They are plain rules in `frontend/src/checks.ts` and use no API credits:
 
+- Symbols too blurred to read. Claude lists them instead of guessing, and five or more bring up a **Poor scan** warning: tags that were read may then have wrong digits too, so check each one against the drawing.
 - An instrument named in the nozzle list but not found on the drawing, or drawn at a different nozzle. If you rejected it yourself, the check says so.
 - Alarms, switches or controllers without a transmitter in their loop, controllers without a valve, interlocks without a trigger.
 - A shutdown or blowdown valve missing a part its siblings have, or with an unexpected fail position.

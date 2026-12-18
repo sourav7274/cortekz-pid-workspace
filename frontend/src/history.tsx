@@ -283,7 +283,7 @@ export function StartScreen({ recent, uploading, dragging, canUpload, onChoose, 
           <button className="primary" disabled={!canUpload} onClick={onChoose}>Choose file</button>
         </div>
 
-        <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line bg-surface" aria-label="Recent drawings">
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-surface" aria-label="Recent drawings">
           <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-4 py-3">
             <h2 className="text-sm font-semibold">Recent drawings</h2>
             <span className="text-xs text-body">{items.length}</span>
@@ -294,7 +294,7 @@ export function StartScreen({ recent, uploading, dragging, canUpload, onChoose, 
                 onKeyDown={(event) => { if (event.key === "Escape") setQuery(""); }} />
             </label>
           </header>
-          <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+          <div className="min-h-0 overflow-auto overscroll-contain">
             {shown.length === 0 ? (
               <p className="p-6 text-sm text-body">No drawings match “{query}”.</p>
             ) : (

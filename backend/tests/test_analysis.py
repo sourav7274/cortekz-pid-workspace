@@ -11,7 +11,7 @@ from uuid import uuid4
 import pymupdf
 
 from app import analysis
-from app.drawings import describe_page
+from app.drawings import OVERLAP, TILE_SIZE, describe_page, tile_starts
 from app.extraction import GatewayError, parse_lists, parse_reply
 
 
@@ -40,6 +40,17 @@ def found(tag="PIT-30101"):
     return {"instruments": [{"tag": tag, "bbox": [0.1, 0.1, 0.2, 0.2]}], "usage": {"input_tokens": 10, "output_tokens": 5}, "dropped": 0}
 
 
+class AreaTests(unittest.TestCase):
+    def test_areas_cover_the_sheet_and_share_enough(self):
+        for length in (900, 1400, 1401, 3368, 4764, 5369, 7600):
+            starts = tile_starts(length)
+            self.assertEqual(starts[0], 0)
+            self.assertGreaterEqual(starts[-1] + TILE_SIZE, length)
+            for a, b in zip(starts, starts[1:]):
+                self.assertGreaterEqual(a + TILE_SIZE - b, OVERLAP)
+        self.assertEqual(len(tile_starts(7600)) * len(tile_starts(5369)), 35)  # the assessment sheet
+
+
 class ParseReplyTests(unittest.TestCase):
     def test_plain_json(self):
         items, dropped = parse_reply('{"instruments":[{"tag":"LT-1","bbox":[0.1,0.1,0.2,0.2]}]}')
@@ -57,7 +68,11 @@ class ParseReplyTests(unittest.TestCase):
         self.assertEqual([(item.tag, item.place) for item in lists["equipment"]], [("20VA301", "table")])
         self.assertEqual([item.service for item in lists["nozzles"]], ["INLET"])
         # A reply without the lists still gives its instruments.
-        self.assertEqual(parse_lists('{"instruments":[]}'), {"lines": [], "equipment": [], "nozzles": []})
+        self.assertEqual(parse_lists('{"instruments":[]}'), {"lines": [], "equipment": [], "nozzles": [], "unreadable": []})
+
+    def test_unreadable_symbols_keep_only_a_place(self):
+        lists = parse_lists('{"instruments":[],"unreadable":[{"bbox":[0.1,0.1,0.2,0.2]},{"bbox":[0.3]}]}')
+        self.assertEqual([item.bbox for item in lists["unreadable"]], [(0.1, 0.1, 0.2, 0.2)])
 
     def test_prose_and_code_fence_around_json(self):
         text = 'The symbols are:\n- ZSL → circle\n```json\n{"instruments":[{"tag":"ZSL-30104","bbox":[0.05,0.7,0.14,0.8]}]}\n```'

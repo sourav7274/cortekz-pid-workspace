@@ -65,6 +65,20 @@ function sameSymbol(a: Box, b: Box) {
   return overlap(a, b) >= 0.5 || intersection(a, b) >= 0.7 * Math.min(area(a), area(b));
 }
 
+export type Place = { page: number; bbox: Box };
+
+/** Symbols the analysis saw but could not read, once each. A place with a row on it has been read or marked since. */
+export function unreadablePlaces(found: Place[], rows: ReviewRow[]): Place[] {
+  const centreIn = (a: Box, b: Box) => {
+    const x = (a[0] + a[2]) / 2, y = (a[1] + a[3]) / 2;
+    return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
+  };
+  const same = (a: Box, b: Box) => sameSymbol(a, b) || centreIn(a, b) || centreIn(b, a);
+  const read = rows.filter((row): row is LocatedRow => !row.kind && located(row) && row.status !== "rejected");
+  return found.reduce<Place[]>((places, item) =>
+    [...places, ...read].some((other) => other.page === item.page && same(other.bbox, item.bbox)) ? places : [...places, item], []);
+}
+
 /** The same text read twice: its box is thin, so a small shift leaves no overlap at all. */
 function sameText(a: Box, b: Box, slack = 0.006) {
   return Math.max(a[0], b[0]) - Math.min(a[2], b[2]) < slack && Math.max(a[1], b[1]) - Math.min(a[3], b[3]) < slack;

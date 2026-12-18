@@ -1,7 +1,7 @@
 // Drawing checks: likely mistakes found by comparing the register with itself and with
 // the drawing's tables. Plain rules, no AI. Each finding points at a place on the sheet.
 import { groupRows, normalizedTag } from "./instruments";
-import { counted, located, type Box, type ReviewRow, type TableEntry } from "./review";
+import { counted, located, type Box, type Place, type ReviewRow, type TableEntry } from "./review";
 import { groupListed, isOpen, oddLines, partsOf, unlistedNozzles, type Nozzle } from "./lines";
 import { checkTag, isPlaceholder, loopOf, tagLetters } from "./tags";
 
@@ -211,6 +211,22 @@ export function drawingChecks(all: ReviewRow[], read: PlacedEntry[]): CheckGroup
     odd(code, items.length > 3 ? `${code}: ${items.length} tags, e.g. ${items[0].tag}.` : `${items.map((item) => item.tag).join(", ")}.`, items);
   }
   return groups.filter((value) => value.findings.length);
+}
+
+/** This many unreadable symbols say the scan is poor, not just one smudge. */
+export const POOR_SCAN = 5;
+
+/** Places where the drawing has a symbol that was too blurred to read. */
+export function unreadableCheck(places: Place[]): CheckGroup[] {
+  if (!places.length) return [];
+  return [{
+    key: "unreadable", severity: "problem", title: "Too blurred to read",
+    why: "A symbol is drawn here, but its tag can't be read from this scan, so it isn't in the register. Read it yourself and mark it.",
+    findings: places.map(({ page, bbox }, index) => ({
+      id: `unreadable:${page}|${bbox.map((value) => value.toFixed(3)).join(",")}`,
+      text: `Unreadable symbol ${index + 1} of ${places.length}.`, tags: [], rows: [], place: { page, bbox },
+    })),
+  }];
 }
 
 /** Checks on the line list and the equipment list. Same idea: compare the drawing with itself. */

@@ -1,9 +1,11 @@
+from math import ceil
 from pathlib import Path
 
 import pymupdf
 
 TILE_SIZE = 1400
-OVERLAP = 180
+# The least two neighbouring areas share. Long line numbers must fit, or no area shows them whole.
+OVERLAP = 360
 PREVIEW_SIZE = 2400
 DETAIL_SIZE = 6000
 MAX_PAGES = 10
@@ -36,10 +38,12 @@ def normalize_image(payload: bytes, kind: str) -> bytes:
 
 
 def tile_starts(length: int) -> list[int]:
-    starts = [0]
-    while starts[-1] + TILE_SIZE < length:
-        starts.append(starts[-1] + TILE_SIZE - OVERLAP)
-    return starts
+    """Spread the areas evenly, so no thin strip is left over at the far edge."""
+    room = length - TILE_SIZE
+    if room <= 0:
+        return [0]
+    steps = ceil(room / (TILE_SIZE - OVERLAP))
+    return [round(room * step / steps) for step in range(steps + 1)]
 
 
 def describe_page(page: pymupdf.Page) -> dict:

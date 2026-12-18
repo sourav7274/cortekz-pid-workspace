@@ -2,7 +2,7 @@
 
 ## How it works
 
-1. **Upload.** PyMuPDF renders each PDF page (or image) and splits the sheet into overlapping 1400 px tiles. The overlap is 180 px, so a symbol cut by one tile edge is whole in the next. Blank tiles are skipped. The assessment sheet gives 35 tiles.
+1. **Upload.** PyMuPDF renders each PDF page (or image) and splits the sheet into overlapping 1400 px tiles. The overlap is at least 360 px, so a symbol or a long line number cut by one tile edge is whole in the next. Blank tiles are skipped. The assessment sheet gives 35 tiles.
 2. **Read.** Each tile goes to `claude-sonnet-5-5` through the gateway, three requests at a time. A structured-output JSON schema fixes the reply shape. The prompt says what counts as an instrument on a P&ID: ISA bubbles, interlock diamonds (`I-<loop>`), and tagged valves such as SDV, LV and PSV. It also says what does not count: nozzle tables, notes, the title block, line numbers and equipment codes. Each result is a tag plus a box in tile coordinates, mapped back onto the sheet. Failed tiles are retried, then marked on the sheet for a re-run. Runs can be paused or stopped and are saved as tiles finish.
 3. **Merge.** Detections of the same tag from overlapping tiles are merged into one location when their boxes overlap. The register groups locations under one tag ID. Two different tags read on the same symbol are flagged as a **Conflict** for the engineer to resolve.
 4. **Review.** Every row has a box on the drawing. Clicking a row zooms to the symbol at full resolution, and clicking a symbol selects its row, so each row can be checked in seconds. The engineer can approve, reject, edit the tag, or mark a missing symbol by dragging a box. Every change can be undone, and the review autosaves to local SQLite.

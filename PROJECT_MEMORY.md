@@ -78,3 +78,11 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - An `I-` tag read off a diamond in a square is a cut SY tag: another reading with the same number wins (`cutInterlock`, mirrored in `benchmark/score.py`).
 - Results: assessment sheet 17 of 17 line numbers and 24 places, compared by eye by Claude, with TBA-VF-20-30122's spec read as "B" in both runs (flagged); 22 nozzles; instruments still 74 of 74 twice. Synthetic sheet pid269: 30 of 30 line numbers.
 - The 14" oil outlet (N4) on the assessment drawing has no line number printed.
+
+## Real scans: wider overlap and poor-scan warning (18 December 2026)
+
+- Areas are now spread evenly with at least 360 px overlap (was 180 plus a thin leftover strip). The assessment sheet still has 35 areas; an A3 scan has 15 (was 12). Drawings uploaded earlier keep their stored areas; upload again to use the new ones.
+- The prompt and schema also ask for `unreadable`: boxes of symbols whose tag can't be read. `unreadablePlaces` (review.ts) drops those another area read or the engineer marked; the rest are a Checks group. Five or more (`POOR_SCAN`) show the Poor scan warning.
+- One run each: assessment 74 of 74, precision 1.0, 17 line numbers (one read "BA" for "TBA", flagged by the checks), 0 unreadable. Clean scan (PID.pdf p18): 30 of 30 tags and 6 of 6 line numbers (was 3 of 6), 0 unreadable. Blurry scan (p24): about 58 of 98 tags (was 48 and 39, by-eye key), more wrong tags (17, was 4 to 6), 22 unreadable places, warning shown.
+- More zoom does not help a blurry scan: digits were misread (6812 as 9812) and correct tags fell to 29. Keep the 4x cap.
+- Known gap: bubbles without numbers give an empty list. Fixed: a run that finishes while no tab is open is now added to the register on reopening (`takeNew` in App.tsx, by area, so reviewed rows are kept).

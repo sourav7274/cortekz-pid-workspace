@@ -6,36 +6,26 @@ from .extraction import Instrument
 
 ASSESSMENT_SHA256 = "d0d49083d3a79c12e8d55f895803d77796d3e990769d1bd0a0458d117b9d29fb"
 
-# Boxes measured visually on the rendered 1400 × 1401 pixel crops.
-DEMO_BOXES = {
-    12: [
-        ("PIT-30101", (461, 236, 588, 362)),
-        ("LT-30111", (1239, 724, 1365, 852)),
-        ("LG-30113", (1239, 978, 1365, 1105)),
-        ("LT-30112", (1239, 1231, 1365, 1359)),
-    ],
-    13: [
-        ("LT-30111", (19, 724, 146, 852)),
-        ("LG-30113", (19, 978, 146, 1105)),
-        ("LT-30112", (19, 1231, 146, 1359)),
-        ("FT-30141", (542, 74, 669, 200)),
-    ],
-}
+# Measured visually on the assessment sheet, as fractions of it.
+DEMO_BOXES = [
+    ("PIT-30101", (0.70276, 0.27116, 0.71947, 0.29461)),
+    ("LT-30111", (0.80513, 0.36198, 0.82171, 0.38581)),
+    ("LG-30113", (0.80513, 0.40926, 0.82171, 0.43289)),
+    ("LT-30112", (0.80513, 0.45635, 0.82171, 0.48017)),
+    ("FT-30141", (0.87395, 0.24100, 0.89066, 0.26445)),
+]
 
 
 def demo_detections(regions: list[list[float]]) -> dict:
+    """The boxes under every area that shows them whole, as an analysis would report them."""
     detections = {}
-    for number, boxes in DEMO_BOXES.items():
-        left, top, right, bottom = regions[number - 1]
-        detections[number] = [
-            {"tag": tag, "bbox": [
-                left + x0 / 1400 * (right - left),
-                top + y0 / 1401 * (bottom - top),
-                left + x1 / 1400 * (right - left),
-                top + y1 / 1401 * (bottom - top),
-            ]}
-            for tag, (x0, y0, x1, y1) in boxes
+    for number, (left, top, right, bottom) in enumerate(regions, 1):
+        inside = [
+            {"tag": tag, "bbox": list(box)} for tag, box in DEMO_BOXES
+            if box[0] >= left and box[1] >= top and box[2] <= right and box[3] <= bottom
         ]
+        if inside:
+            detections[number] = inside
     return detections
 
 
