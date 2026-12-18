@@ -52,11 +52,11 @@ Then open http://localhost:8000. Drawings and reviews are kept in the `drawings`
 
 ### Options
 
-| | Set up and run | Run only |
-|---|---|---|
-| Another port | `.\setup.cmd -Port 8010`, `./setup.sh --port 8010` | `.\run.cmd 8010`, `./run.sh 8010` |
-| Don't open the browser | `-NoBrowser`, `--no-browser` | |
-| Set up only, don't start | `-Check`, `--check` | |
+|                          | Set up and run                                         | Run only                              |
+| ------------------------ | ------------------------------------------------------ | ------------------------------------- |
+| Another port             | `.\setup.cmd -Port 8010`, `./setup.sh --port 8010` | `.\run.cmd 8010`, `./run.sh 8010` |
+| Don't open the browser   | `-NoBrowser`, `--no-browser`                       |                                       |
+| Set up only, don't start | `-Check`, `--check`                                |                                       |
 
 If the app is already running on the port, `setup` opens it and exits.
 
@@ -115,7 +115,6 @@ Analysis diagnostics show completed request token usage and gateway spending whe
 - **Undo:** every review action can be undone with the Undo button, the notification's Undo, or Ctrl+Z (redo: Ctrl+Shift+Z or Ctrl+Y). **Undo all** reverts every change after a warning; Redo brings them back one at a time. The history is saved with the review.
 - Rows you add are labelled **Added by you** and exported with the source **Engineer**. They can be deleted; detections are rejected instead.
 - **Tag hints:** each letter code is spelled out from a built-in ISA-style dictionary (PAHH: pressure alarm high-high). **Check tag** marks an unknown letter code or unusual tag format. **Conflict** marks a symbol that overlapping areas read as two different tags. The register header shows how many there are; **next ›** jumps to each one, where **Keep** picks the right reading and rejects the other in one undoable step. Hovering the symbol shows both readings.
-
 - **Details:** each instrument shows its loop, where it is mounted (read from the symbol shape), what it is connected to (from the nozzle list when it names the instrument, otherwise followed along the line) and notes such as FC/FO or a set point. **Edit** corrects them.
 - **Pending, then approved:** only pending rows can be edited, and they stay pending until you approve them. An approved row is locked: to change it, reject it, restore it (it becomes pending), edit it and approve it again.
 - **Seen 2 of 2 / Seen 1 of 2:** symbols where analysis areas overlap are read twice. Two matching reads are a second opinion; one of two is a reason to look.
