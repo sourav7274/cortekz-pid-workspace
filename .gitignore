@@ -8,3 +8,4 @@ __pycache__/
 backend/data/
 stress-tests/
 .agents/
+PROJECT_MEMORY.md

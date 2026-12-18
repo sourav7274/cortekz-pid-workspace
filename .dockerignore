@@ -4,7 +4,10 @@
 **/.venv
 **/dist
 **/__pycache__
+**/.env
+**/.env.*
 backend/data
+backend/tests
+backend/benchmark
 stress-tests
-.env
-.env.*
+*.md

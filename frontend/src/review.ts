@@ -142,8 +142,39 @@ function mergeDetails(row: ReviewRow, next: Details): Details {
 const cutInterlock = (item: Detection | ReviewRow) => /^I-?\d+$/i.test(item.tag) && item.symbol === "diamond_in_square";
 const sameNumber = (a: string, b: string) => normalizedTag(a) !== normalizedTag(b) && a.replace(/\D/g, "") === b.replace(/\D/g, "");
 
+/** The box runs up to a side of its area, so part of the symbol may lie beyond it. */
+function atEdge(box: Box, view: Box) {
+  const x = (view[2] - view[0]) * 0.015, y = (view[3] - view[1]) * 0.015;
+  return box[0] - view[0] < x || box[1] - view[1] < y || view[2] - box[2] < x || view[3] - box[3] < y;
+}
+const holds = (view: Box, box: Box) => view[0] <= box[0] && view[1] <= box[1] && view[2] >= box[2] && view[3] >= box[3];
+
+/** The gap between two boxes is no more than the smaller of them. */
+function beside(a: Box, b: Box) {
+  return Math.max(a[0], b[0]) - Math.min(a[2], b[2]) <= Math.min(a[2] - a[0], b[2] - b[0]) &&
+    Math.max(a[1], b[1]) - Math.min(a[3], b[3]) <= Math.min(a[3] - a[1], b[3] - b[1]);
+}
+
+/**
+ * A valve and its printed tag are apart, so an area edge can cut the valve off and leave the tag: that area
+ * boxes the text, its neighbour the valve. It is one symbol when an area that had both places in view
+ * reported the tag only once, and the other box runs into the edge of its own area.
+ */
+function cutView(row: ReviewRow, detection: Detection, others: Detection[], page: number, region: number, areas: ReadArea[]) {
+  if (!row.bbox || row.regions.includes(region) || !beside(row.bbox, detection.bbox)) return undefined;
+  const box = row.bbox, tag = normalizedTag(detection.tag);
+  const here = areas.find((area) => area.page === page && area.region === region)?.bbox;
+  const views = areas.filter((area) => area.page === page && row.regions.includes(area.region)).map((area) => area.bbox);
+  if (!here || !views.length) return undefined;
+  if (atEdge(detection.bbox, here) && views.some((view) => holds(view, detection.bbox) && !atEdge(box, view))) return "new" as const;
+  // Rejecting a stray box on the text must not hide the symbol itself.
+  if (row.status !== "rejected" && !atEdge(detection.bbox, here) && holds(here, box) && views.every((view) => atEdge(box, view)) &&
+    !others.some((other) => other !== detection && normalizedTag(other.tag) === tag && sameSymbol(other.bbox, box))) return "row" as const;
+  return undefined;
+}
+
 export function mergeDetections(
-  rows: ReviewRow[], detections: Detection[], page: number, region: number, source: ReviewRow["source"],
+  rows: ReviewRow[], detections: Detection[], page: number, region: number, source: ReviewRow["source"], areas: ReadArea[] = [],
 ): ReviewRow[] {
   const merged = [...rows];
   for (const detection of detections) {
@@ -154,6 +185,18 @@ export function mergeDetections(
       !row.kind && row.page === page && row.bbox !== null && normalizedTag(row.original_tag) === tag &&
       sameSymbol(row.bbox, detection.bbox),
     );
+    if (match === -1 && areas.length) {
+      let cut: "new" | "row" | undefined;
+      const half = merged.findIndex((row) => !row.kind && row.page === page && normalizedTag(row.original_tag) === tag &&
+        (cut = cutView(row, detection, detections, page, region, areas)) !== undefined);
+      if (half !== -1) {
+        const row = withDetails(merged[half], detection);
+        // The whole symbol's box wins, unless the engineer already decided on this row.
+        const bbox = cut === "row" && row.status === "pending" ? detection.bbox : row.bbox;
+        merged[half] = { ...row, bbox, regions: [...new Set([...row.regions, region])].sort((a, b) => a - b) };
+        continue;
+      }
+    }
     const rival = match === -1 ? merged.findIndex((row) => !row.kind && row.page === page && row.bbox !== null &&
       sameSymbol(row.bbox, detection.bbox) && sameNumber(row.original_tag, detection.tag) && cutInterlock(row) !== cutInterlock(detection)) : -1;
     if (rival !== -1 && cutInterlock(detection)) continue;

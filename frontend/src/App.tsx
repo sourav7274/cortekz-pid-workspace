@@ -84,9 +84,9 @@ function ToolButton({ active, label, shortcut, onClick, children }: {
 }
 
 /** Merge what the given areas read into the register. */
-function addDetections(rows: ReviewRow[], tiles: AnalysisTile[]) {
+function addDetections(rows: ReviewRow[], tiles: AnalysisTile[], all: AnalysisTile[]) {
   return tiles.reduce((merged, { result, page, region }) => {
-    const withLines = mergeListed(mergeDetections(merged, result!.instruments, page, region, "live"), result!.lines ?? [], "line", page, region);
+    const withLines = mergeListed(mergeDetections(merged, result!.instruments, page, region, "live", all), result!.lines ?? [], "line", page, region);
     return mergeListed(withLines, result!.equipment ?? [], "equipment", page, region);
   }, rows);
 }
@@ -249,7 +249,7 @@ export function App() {
     const missed = takeNew(tiles);
     if (missed.length) skipSave.current = false;
     const restored = addDetections(tiles.reduce(
-      (filled, tile) => tile.result ? fillDetails(filled, tile.result.instruments, tile.page) : filled, saved.rows), missed);
+      (filled, tile) => tile.result ? fillDetails(filled, tile.result.instruments, tile.page) : filled, saved.rows), missed, tiles);
     setRows(restored);
     setPast(saved.past);
     setFuture(saved.future);
@@ -501,7 +501,7 @@ export function App() {
         const next: Analysis = await response.json();
         if (disposed || cancelledRun.current === next.id) return;
         const fresh = takeNew(next.tiles);
-        if (fresh.length) setRows((current) => addDetections(current, fresh));
+        if (fresh.length) setRows((current) => addDetections(current, fresh, next.tiles));
         setRun((current) => current?.status === "cancelled" ? current : next);
         if (!analysisActive(next)) {
           const failures = failedTiles(next).length;

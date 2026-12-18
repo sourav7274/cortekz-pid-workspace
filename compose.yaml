@@ -1,6 +1,10 @@
 services:
   workspace:
     build: .
+    # Uvicorn would print http://0.0.0.0:8000, which only means something inside the container.
+    command: >-
+      sh -c 'echo "Cortekz is starting. Open http://localhost:8000 in your browser."
+      && exec python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --log-level warning'
     env_file:
       - path: backend/.env
         required: false

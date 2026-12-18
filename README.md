@@ -1,6 +1,6 @@
 # Cortekz Drawing Workspace
 
-Upload a P&ID, let Claude list every tagged instrument on it, check each row against the drawing, correct or reject what's wrong, and export an Excel instrument list.
+Upload a P&ID and let Claude list its tagged instruments and valves, pipe lines and equipment. Check each row against the drawing, correct or reject what's wrong, see likely drawing mistakes, and export the lists to Excel.
 
 How it works and what not to trust: see [NOTE.md](NOTE.md).
 
@@ -48,7 +48,7 @@ Needs only Docker; no Python or Node.js. Builds everything into one image and st
 docker compose up --build
 ```
 
-Drawings and reviews are kept in the `drawings` volume. `docker compose down -v` deletes them.
+Then open http://localhost:8000. Drawings and reviews are kept in the `drawings` volume. `docker compose down -v` deletes them.
 
 ### Options
 
@@ -168,7 +168,7 @@ Run `backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -t b
 
 ## Review and export offline
 
-Upload the original assessment `P&ID.pdf` and click **Load offline example**. The example uses manually entered tags and boxes from Regions 12 and 13. Eight detections merge into five review rows. These rows are labeled **Offline example** in the workspace and **Manual demo fixture** in Excel.
+Upload the original assessment `P&ID.pdf` and click **Load offline example**. The example uses five tags and boxes entered by hand, so it needs no key. These rows are labeled **Offline example** in the workspace and **Manual demo fixture** in Excel.
 
 Click a tag to see its location. Edit a pending tag to correct it, approve a row to mark it checked and lock it, or reject it to leave it out of the export. Review edits are saved to the local history as you work. The open drawing is kept in the URL, so a refresh reopens it with its review and latest analysis.
 
