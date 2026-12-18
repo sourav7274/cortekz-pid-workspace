@@ -51,3 +51,10 @@ The app already stores normalized sheet boxes in review rows, highlights selecte
 - Conflict workflow (user request, 17 December 2026): header "N conflicts · next ›" steps through disputed locations; **Keep <tag>** rejects the other reading (one undo step). Known gap: a misread with no second reading (LSLL-30112 read on the I-30112 diamond beside the real LSLL) is not a conflict and stays a silent duplicate location.
 - Deep-zoom memory and "boxes painted solid" glitch (user report): boxes were an SVG inside the CSS-scaled sheet, so Chrome rasterized a layer tens of thousands of pixels wide. Boxes now draw in a viewport-sized SVG; focus zoom is animated in JS (rAF) so both layers move together; the 6000 px detail render is loaded only for the magnifier. Headless measurement at 1000% zoom: about 870 MB → 600 MB for the tab, flat while hovering.
 
+
+## Deliverables (started 17 December 2026)
+
+- One command: `setup.cmd` (wraps `setup.ps1` with ExecutionPolicy Bypass) and `setup.sh`. They find 64-bit Python 3.11–3.14 (skipping the WindowsApps stub and 32-bit installs), create the venv, and install packages only when the lockfile hash changes. The stamps are shared by both scripts (lowercase SHA-256 in `.venv/.requirements.sha256` and `node_modules/.package-lock.sha256`). They rebuild dist when sources are newer, create `.env` from the example, check the port, start uvicorn, wait for health and open the browser. `run.cmd` / `run.sh` start without checks.
+- Verified from a clean `git clone` on Windows (setup.cmd, setup.sh in Git Bash, run.cmd, run.sh) and with `docker compose up --build` (no `.env` needed to boot). Not run on real macOS/Linux.
+- `NOTE.md` is the one-page note. Update its results table and "would not trust" list as phases land (other drawings, line/equipment/valve lists).
+- Recording: the user records it later.

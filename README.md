@@ -1,14 +1,80 @@
 # Cortekz Drawing Workspace
 
-Upload a P&ID and analyze all sheets with the Cortekz gateway. Locate, correct, approve, or reject the results before exporting an Excel list.
+Upload a P&ID, let Claude list every tagged instrument on it, check each row against the drawing, correct or reject what's wrong, and export an Excel instrument list.
 
-## Start
+How it works and what not to trust: see [NOTE.md](NOTE.md).
 
-With Docker running, execute `docker compose up --build` from the repository root and visit http://127.0.0.1:8000. Docker stores uploaded drawings in a named local volume.
+## Quick start
 
-### Run locally
+Run these from the repository root. The app opens at http://127.0.0.1:8000. Press Ctrl+C to stop it.
 
-Use Node 22.12+ and 64-bit Python 3.12. With Python 3.12 available through the Windows launcher, run these commands from the repository root.
+### 1. First time: set up and run
+
+Checks for Python and Node.js, creates `backend/.venv`, installs the Python and npm packages, builds the frontend, creates `backend/.env` from `backend/.env.example` if it is missing, then starts the app. Add the gateway key to `backend/.env` (see below) to enable analysis.
+
+```powershell
+# Windows (cmd or PowerShell)
+.\setup.cmd
+```
+
+```bash
+# macOS, Linux or Git Bash
+./setup.sh
+```
+
+**Needs:** 64-bit Python 3.11–3.14 (3.12 is tested) and Node.js 22.12 or newer.
+
+Running it again is safe: steps that are already done are skipped. Use it again after pulling changes, so new packages are installed and the frontend is rebuilt.
+
+### 2. After setup: run only
+
+Starts the app straight away, without checking or installing anything.
+
+```powershell
+# Windows (also opens the browser)
+.\run.cmd
+```
+
+```bash
+# macOS, Linux or Git Bash
+./run.sh
+```
+
+### 3. Or with Docker
+
+Needs only Docker; no Python or Node.js. Builds everything into one image and starts it.
+
+```bash
+docker compose up --build
+```
+
+Drawings and reviews are kept in the `drawings` volume. `docker compose down -v` deletes them.
+
+### Options
+
+| | Set up and run | Run only |
+|---|---|---|
+| Another port | `.\setup.cmd -Port 8010`, `./setup.sh --port 8010` | `.\run.cmd 8010`, `./run.sh 8010` |
+| Don't open the browser | `-NoBrowser`, `--no-browser` | |
+| Set up only, don't start | `-Check`, `--check` | |
+
+If the app is already running on the port, `setup` opens it and exits.
+
+### Add the gateway key
+
+Setup creates `backend/.env` from `backend/.env.example` if it is missing. Upload, review and export work without a key. For analysis, add the values from the assessment email to `backend/.env`:
+
+```ini
+ANTHROPIC_BASE_URL=https://...        # without /v1/messages
+ANTHROPIC_API_KEY=...
+ANTHROPIC_MODEL=claude-sonnet-5-5
+```
+
+Restart the app after changing the file (Docker: run `docker compose up --build` again; it reads `backend/.env` if it exists). The key stays on the server. `backend/.env` is Git-ignored and is never sent to the browser.
+
+### Manual setup
+
+For when you prefer to run each step yourself. Windows paths are shown; on macOS and Linux use `backend/.venv/bin/python` and `npm`.
 
 ```powershell
 py -3.12 -m venv backend/.venv
@@ -18,20 +84,12 @@ npm.cmd --prefix frontend run build
 backend/.venv/Scripts/python.exe -m uvicorn backend.app.main:app
 ```
 
-After setup, if your terminal is already inside `backend/`, start the app with:
-
-```bash
-./.venv/Scripts/python.exe -m uvicorn app.main:app
-```
-
-Open http://127.0.0.1:8000. The module path is relative to your working directory.
-
-While developing, append `--reload` so FastAPI picks up Python changes. If extraction returns HTTP 405 after a code update, stop the old server and restart it. The extraction POST should appear in `/docs` on the running server.
-
-For frontend development, run `npm.cmd --prefix frontend run dev` in a second terminal. Vite proxies requests to FastAPI on port 8000.
+While developing, append `--reload` to the last command, and run `npm.cmd --prefix frontend run dev` in a second terminal. Vite proxies API requests to port 8000. Restart the server after backend changes. A stale server can answer new routes with HTTP 405.
 
 ## Layout
 
+- `setup.cmd`, `setup.ps1`, `setup.sh`: set up and run. `run.cmd`, `run.sh`: run only.
+- `NOTE.md`: the one-page note (how it works, what was learned, what not to trust).
 - `frontend/` contains React, TypeScript, Vite and Tailwind CSS.
 - `backend/app/` contains the FastAPI routes and PyMuPDF processing.
 - `backend/data/` stores uploaded files, previews and `cortekz.db`, the SQLite history of drawings, reviews and analysis runs. It is Git-ignored. Set `CORTEKZ_DATA` to use another folder.
@@ -43,7 +101,7 @@ Upload the assessment PDF or a PDF, PNG or JPEG of up to 20 MB. PDF uploads supp
 
 ## Analyze a drawing
 
-Copy `backend/.env.example` to `backend/.env` and enter the gateway base URL and key from the assessment email. Leave off `/v1/messages` from the URL. Use the model ID from the email if it differs from the example. Restart FastAPI or recreate the Compose service after changing the file. The key is loaded on the server and `backend/.env` is Git-ignored.
+Add the gateway key first (see [Add the gateway key](#add-the-gateway-key)). Use the model ID from the email if it differs from the example.
 
 Click **Analyze drawing** after uploading. The app checks all sheets, skips completely white areas, and adds detections to the review list as requests finish. Select a tag to verify its source. Partial runs preserve usable results and offer a retry for failed and unprocessed areas. Stop pauses the run while you confirm; confirming ends it at once and ignores requests already sent.
 
